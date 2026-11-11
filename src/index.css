@@ -1,0 +1,737 @@
+@import "tailwindcss";
+
+/* ==========================================================
+   NOCTURNE — Atmospheric Obsidian & Soft Glass Design System
+   Локальные системные шрифты и ультратёмная кинематографичная палитра.
+   ========================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Typography */
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans",
+    Arial, sans-serif;
+  --font-reading:
+    Charter, "Bitstream Charter", "Sitka Text", Cambria,
+    Georgia, "Times New Roman", serif;
+
+  /* Obsidian Backgrounds */
+  --bg-base: #090b10;
+  --bg-recessed: #06080c;
+
+  /* Obsidian Surfaces (Слои глубины) */
+  --surface-1: #10141d;
+  --surface-2: #161b26;
+  --surface-3: #1e2433;
+  --surface-floating: #141824;
+
+  /* Typography Colors */
+  --text-primary: #f2f3f8;
+  --text-secondary: #9da6b9;
+  /* #7b869c и #6e788c подобраны под порог WCAG AA 4.5:1 на фоне #090b10 */
+  --text-muted: #7b869c;
+  --text-disabled: #474f60;
+  --text-placeholder: #6e788c;
+
+  /* Primary Accent (Лунный аметист / Индиго) */
+  --accent-primary: #8b5cf6;
+  --accent-hover: #9d74f7;
+  --accent-pressed: #7c3aed;
+  --on-accent: #ffffff;
+
+  /* Subtle Glass Borders */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --border-control: rgba(255, 255, 255, 0.15);
+
+  /* Interaction States */
+  --state-hover: rgba(255, 255, 255, 0.05);
+  --state-pressed: rgba(255, 255, 255, 0.09);
+  --state-selected: rgba(139, 92, 246, 0.12);
+  --state-selected-border: rgba(139, 92, 246, 0.5);
+  --state-disabled: #11141c;
+  --focus-ring: #8b5cf6;
+
+  /* Semantic Feedback */
+  --success: #34d399;
+  --warning: #f59e0b;
+  --danger: #f87171;
+  --info: #38bdf8;
+
+  /* Relationship Scales */
+  --relationship-trust: #38bdf8;
+  --relationship-affection: #f472b6;
+  --relationship-closeness: #a78bfa;
+  --relationship-tension: #fbbf24;
+  --relationship-conflict: #f87171;
+
+  /* Layers of the 2026 redesign: панель (шапки, композер), лист (модалки,
+     нижние листы) и «стекло» — полупрозрачный слой поверх фона сцены. */
+  --surface-panel: #0b0e15;
+  --surface-sheet: #141824;
+  --glass: rgba(255, 255, 255, 0.06);
+  --glass-strong: rgba(255, 255, 255, 0.09);
+  --glass-border: rgba(255, 255, 255, 0.07);
+
+  /* Насыщенный акцент для заливок с белым текстом: #8b5cf6 даёт с белым
+     только 4.2:1, #7c3aed — 5.7:1. Сам #8b5cf6 остаётся для текста и рамок. */
+  --accent-solid: #7c3aed;
+  --accent-soft: rgba(139, 92, 246, 0.14);
+  --accent-soft-border: rgba(139, 92, 246, 0.5);
+  --accent-soft-text: #e9d5ff;
+
+  /* Reading Mode */
+  --text-action: #9da6b9;
+  --text-dialogue: #f8fafc;
+  --message-assistant: rgba(255, 255, 255, 0.06);
+  --message-assistant-border: rgba(255, 255, 255, 0.07);
+  /* Реплики игрока — глубокий фиолетовый, не яркая заливка: она «выжигает глаза». */
+  --message-user: #271d40;
+  --message-user-border: rgba(139, 92, 246, 0.28);
+  --message-user-action: #b6aacd;
+  --message-user-meta: #a99cc4;
+  --message-assistant-action: #a9b1c6;
+
+  /* Изменения шкал за ход */
+  --delta-up: #6ee7b7;
+  --delta-down: #fca5a5;
+
+  /* Avatars */
+  --avatar-background: #1c1a2d;
+  --avatar-foreground: #d8b4fe;
+
+  /* Radii Geometry */
+  --radius-small: 8px;
+  --radius-control: 12px;
+  --radius-button: 14px;
+  --radius-card: 16px;
+  --radius-bubble: 18px;
+  --radius-dialog: 24px;
+
+  /* Soft Glass Shadows */
+  --shadow-floating:
+    0 16px 40px -8px rgba(0, 0, 0, 0.6),
+    0 4px 12px -2px rgba(0, 0, 0, 0.4);
+  --shadow-dialog:
+    0 24px 70px -12px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-glow: 0 0 24px -4px rgba(139, 92, 246, 0.25);
+
+  /* Motion */
+  --duration-fast: 150ms;
+  --duration-normal: 220ms;
+  --duration-panel: 280ms;
+  --ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@theme inline {
+  --font-sans: var(--font-ui);
+  --font-serif: var(--font-reading);
+
+  --color-bg: var(--bg-base);
+  --color-recessed: var(--bg-recessed);
+  --color-surface: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-panel: var(--surface-panel);
+  --color-sheet: var(--surface-sheet);
+  --color-glass: var(--glass);
+  --color-glass-strong: var(--glass-strong);
+  --color-glass-border: var(--glass-border);
+
+  --color-border: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-control-border: var(--border-control);
+
+  --color-content: var(--text-primary);
+  --color-content-secondary: var(--text-secondary);
+  --color-content-muted: var(--text-muted);
+
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-pressed: var(--accent-pressed);
+  --color-on-accent: var(--on-accent);
+  --color-accent-solid: var(--accent-solid);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-border: var(--accent-soft-border);
+  --color-accent-soft-text: var(--accent-soft-text);
+  --color-delta-up: var(--delta-up);
+  --color-delta-down: var(--delta-down);
+
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+}
+
+@theme {
+  --color-neon-cyan: var(--accent-primary);
+  --color-neon-pink: var(--relationship-affection);
+  --color-neon-purple: var(--relationship-closeness);
+  --color-neon-green: var(--success);
+  --color-neon-amber: var(--warning);
+  --color-neon-red: var(--danger);
+}
+
+/* ==========================================================
+   Document and Viewport Shell
+   ========================================================== */
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-base);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
+button:not(:disabled),
+select:not(:disabled),
+input[type="range"]:not(:disabled) {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled,
+textarea:disabled,
+select:disabled {
+  cursor: not-allowed;
+}
+
+::selection {
+  color: #ffffff;
+  background: rgba(139, 92, 246, 0.45);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Панель диалога получает фокус программно (tabIndex=-1), чтобы скринридер
+   начал с неё. Контур вокруг всего окна при этом лишь рисует двойную рамку:
+   правило выше вне слоёв и перебивает outline-none из Tailwind. */
+[role="dialog"][tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+input[type="range"] {
+  accent-color: var(--accent-primary);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent-primary);
+}
+
+/* ==========================================================
+   Refined Scrollbars
+   ========================================================== */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Горизонтальные ленты (чипы, карусели): листаются пальцем, полоса не нужна.
+   Вне слоёв, иначе правило «* { scrollbar-width: thin }» выше его перебьёт. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ==========================================================
+   Safe Area Utilities
+   ========================================================== */
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+}
+
+.pb-safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* ==========================================================
+   Shared Form Controls & Inputs
+   ========================================================== */
+
+.input-field {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  background-color: var(--surface-2);
+  padding: 11px 14px;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.5;
+  caret-color: var(--accent-primary);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+/* Поля с иконкой внутри: padding задаём отдельным классом, потому что
+   utilities Tailwind проигрывают правилам вне слоёв (см. .input-field). */
+.input-field--icon-left {
+  padding-left: 38px;
+}
+
+.input-field--icon-right {
+  padding-right: 38px;
+}
+
+/* Компактное поле для тесных строк (связи в панели режиссёра): свой padding и
+   кегль, иначе фиксированная высота обрезает текст по вертикали. */
+.input-field--compact {
+  min-height: 36px;
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.input-field::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+.input-field:focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--focus-ring), 0 0 16px -2px rgba(139, 92, 246, 0.25);
+  background-color: var(--surface-3);
+}
+
+.input-field:focus-visible {
+  outline: none;
+}
+
+.input-field:disabled {
+  border-color: var(--border-subtle);
+  background-color: var(--state-disabled);
+  color: var(--text-disabled);
+}
+
+.input-field[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.icon-btn:active:not(:disabled) {
+  background-color: var(--state-pressed);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .icon-btn:hover:not(:disabled) {
+    background-color: var(--state-hover);
+    color: var(--text-primary);
+  }
+
+  .input-field:hover:not(:disabled):not(:focus) {
+    border-color: rgba(255, 255, 255, 0.25);
+  }
+}
+
+/* ==========================================================
+   Design System 2026: кнопки, чипы, карточки, метки разделов
+   Обычные классы вне слоёв, как .input-field: их легко дополнить
+   утилитами Tailwind для отступов и ширины.
+   ========================================================== */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-button);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+}
+
+.btn--sm {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+}
+
+/* Главное действие экрана: одно на экран. */
+.btn--primary {
+  background-color: var(--accent-solid);
+  color: var(--on-accent);
+}
+
+.btn--secondary {
+  border-color: rgba(255, 255, 255, 0.12);
+  background-color: var(--glass);
+  color: var(--text-primary);
+}
+
+/* Акцентная, но не главная: «Сжать», «Открыть инспектор». */
+.btn--accent {
+  border-color: var(--accent-soft-border);
+  background-color: var(--accent-soft);
+  color: #c4b5fd;
+}
+
+.btn--ghost {
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+
+.btn--danger {
+  border-color: rgba(248, 113, 113, 0.4);
+  background-color: rgba(248, 113, 113, 0.1);
+  color: var(--danger);
+}
+
+/* Круглая кнопка-иконка 44×44: «+», отправка, кнопки шапки. */
+.btn--round {
+  width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 999px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn--primary:hover:not(:disabled) {
+    background-color: var(--accent-pressed);
+  }
+
+  .btn--secondary:hover:not(:disabled),
+  .btn--ghost:hover:not(:disabled) {
+    background-color: var(--glass-strong);
+    color: var(--text-primary);
+  }
+
+  .btn--accent:hover:not(:disabled) {
+    background-color: rgba(139, 92, 246, 0.22);
+  }
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background-color: var(--glass);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.chip--lg {
+  min-height: 40px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+.chip--active,
+.chip[aria-pressed="true"] {
+  border-color: var(--accent-soft-border);
+  background-color: rgba(139, 92, 246, 0.18);
+  color: var(--accent-soft-text);
+}
+
+/* Метка раздела: «ЗАМЕТКИ РЕЖИССЁРА», «ХОД». */
+.section-label {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Стеклянная карточка: группа строк настроек, список, блок со статистикой. */
+.glass-card {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-card);
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+/* Ползунок: заполненная часть дорожки — акцент. Доля заполнения приходит
+   в переменной --p (например, style={{ "--p": "45%" }}). */
+.range {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--accent-solid);
+}
+
+.range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    var(--accent-solid) 0,
+    var(--accent-primary) var(--p, 0%),
+    rgba(255, 255, 255, 0.12) var(--p, 0%)
+  );
+}
+
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 24px;
+  height: 24px;
+  margin-top: -9px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.range::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.range::-moz-range-progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--accent-solid);
+}
+
+.range::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+/* Ползунок своего цвета: шкалы отношений. Цвет — в --range-color. */
+.range--tint {
+  accent-color: var(--range-color, var(--accent-solid));
+}
+
+.range--tint::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to right,
+    var(--range-color, var(--accent-solid)) var(--p, 0%),
+    rgba(255, 255, 255, 0.12) var(--p, 0%)
+  );
+}
+
+.range--tint::-moz-range-progress {
+  background: var(--range-color, var(--accent-solid));
+}
+
+.range:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* Строки внутри карточки разделены тонкой линией. */
+.glass-card > .glass-row + .glass-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .chip {
+    transition: none;
+  }
+
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* ==========================================================
+   Roleplay Reading & Dialogue Styles
+   ========================================================== */
+
+.rp-action {
+  color: var(--text-action);
+  font-style: italic;
+  font-family: var(--font-reading);
+}
+
+.rp-dialogue {
+  color: var(--text-dialogue);
+  font-weight: 500;
+}
+
+.rp-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-height: 1.75;
+}
+
+/* Пузыри чата: плотнее книжного режима, действия — обычным курсивом
+   интерфейсного шрифта и приглушённым цветом своего пузыря. */
+.chat-bubble .rp-text {
+  line-height: 1.5;
+}
+
+.chat-bubble .rp-action {
+  font-family: var(--font-ui);
+  color: var(--message-assistant-action);
+}
+
+.chat-bubble--user .rp-action {
+  color: var(--message-user-action);
+}
+
+.novel-font {
+  font-family: var(--font-reading);
+}
+
+/* ==========================================================
+   Animations & Polish
+   ========================================================== */
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--surface-1) 25%,
+    var(--surface-3) 50%,
+    var(--surface-1) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.4;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+.typing-dot {
+  animation: typing-dot 1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer,
+  .typing-dot,
+  .animate-spin,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+
+  .input-field,
+  .icon-btn {
+    transition: none;
+  }
+}

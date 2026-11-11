@@ -1,0 +1,281 @@
+import { db } from "../db";
+import { newId } from "./id";
+import type {
+  Character,
+  ChatSession,
+  Message,
+  RelationshipStats,
+  SceneRelation,
+} from "../types";
+import { emptyParticipantMemory } from "../services/groupScene";
+import { pruneOrphanEntries } from "../services/secretChannel";
+import { mysteryModePatch } from "../services/mysteryMode";
+
+export interface CreateSessionOptions {
+  /** Сохранить персонажа вместе с веткой (используется импортом Text DNA). */
+  persistCharacter?: Character;
+  /** Состояние тайны задаётся до первого отображения чата. */
+  mysteryMode?: boolean;
+  /** Общий текст, который должен попасть в контекст одиночной сцены. */
+  summary?: string;
+  directorNotes?: string;
+}
+
+/** Создаёт новую ветку диалога для персонажа с его стартовым сообщением. */
+export async function createSession(
+  character: Character,
+  title?: string,
+  options?: CreateSessionOptions
+): Promise<ChatSession> {
+  const now = Date.now();
+  const session: ChatSession = {
+    id: newId(),
+    characterId: character.id,
+    title: title ?? `Ветка ${new Date(now).toLocaleDateString("ru-RU")}`,
+    directorNotes: options?.directorNotes ?? "",
+    summary: options?.summary ?? "",
+    currentStats: { ...character.initialStats },
+    novelMode: false,
+    createdAt: now,
+    updatedAt: now,
+    ...(options?.mysteryMode ? mysteryModePatch(true) : {}),
+  };
+
+  // Стартовое сообщение и карточка пишутся одной транзакцией. Старые вызовы
+  // без options получают ровно прежнее поведение, а импорт не оставляет
+  // персонажа без ветки при ошибке IndexedDB.
+  const greetings = [
+    character.firstMessage,
+    ...(character.alternateGreetings ?? []),
+  ].filter((text, index, list) => text.trim().length > 0 && list.indexOf(text) === index);
+
+  const firstMsg: Message = {
+    id: newId(),
+    sessionId: session.id,
+    sender: "assistant",
+    swipes: greetings.length > 0 ? greetings : [character.firstMessage],
+    currentSwipeIndex: 0,
+    statsSnapshot: session.currentStats,
+    timestamp: now,
+  };
+
+  await db.transaction("rw", db.characters, db.sessions, db.messages, async () => {
+    if (options?.persistCharacter) {
+      await db.characters.put(options.persistCharacter);
+    }
+    await db.sessions.add(session);
+    await db.messages.add(firstMsg);
+  });
+
+  return session;
+}
+
+/**
+ * Создаёт групповую ветку: лидер сцены + остальные участники (2–4 героя).
+ *
+ * Если передан общий опенинг (например, из AI-генератора группы), он становится
+ * первым сообщением от лица лидера; иначе ветка открывается стартовыми
+ * репликами всех участников по порядку.
+ */
+export async function createGroupSession(
+  leader: Character,
+  others: Character[],
+  options?: {
+    title?: string;
+    opening?: string;
+    summary?: string;
+    directorNotes?: string;
+    relations?: SceneRelation[];
+    /** Состояние тайны задаётся непосредственно до первого отображения чата. */
+    mysteryMode?: boolean;
+    /** Сохраняется в той же транзакции, что сессия и её первый ход. */
+    persistCharacters?: Character[];
+  }
+): Promise<ChatSession> {
+  const now = Date.now();
+
+  const rest = others.filter(
+    (item, index) =>
+      item &&
+      item.id !== leader.id &&
+      others.findIndex((other) => other.id === item.id) === index
+  );
+
+  const participants = [leader, ...rest];
+  const names = participants.map((item) => item.name).join(", ");
+
+  const participantStats: Record<string, RelationshipStats> = {};
+  for (const item of rest) {
+    participantStats[item.id] = { ...item.initialStats };
+  }
+
+  const participantMemory = Object.fromEntries(
+    participants.map((item) => [item.id, emptyParticipantMemory(item.id)])
+  );
+  const participantIds = new Set(participants.map((item) => item.id));
+  const relations = (options?.relations ?? [])
+    .filter((relation) => {
+      if (!relation || typeof relation.text !== "string") return false;
+      const text = relation.text.trim();
+      return Boolean(
+        participantIds.has(relation.from) &&
+        (!relation.to || participantIds.has(relation.to)) &&
+        text
+      );
+    })
+    .map((relation) => ({
+      ...relation,
+      text: relation.text.trim().slice(0, 400),
+    }));
+
+  const session: ChatSession = {
+    id: newId(),
+    characterId: leader.id,
+    isGroup: true,
+    characterIds: rest.map((item) => item.id),
+    participantStats,
+    participantMemory,
+    title: options?.title ?? `Групповая сцена: ${names}`,
+    directorNotes: options?.directorNotes ?? "",
+    summary: options?.summary ?? "",
+    relations,
+    currentStats: { ...leader.initialStats },
+    novelMode: false,
+    createdAt: now,
+    updatedAt: now,
+    ...(options?.mysteryMode ? mysteryModePatch(true) : {}),
+  };
+  const messages: Message[] = [];
+
+  if (options?.opening?.trim()) {
+    messages.push({
+      id: newId(),
+      sessionId: session.id,
+      sender: "assistant",
+      characterId: leader.id,
+      characterName: leader.name,
+      swipes: [options.opening.trim()],
+      currentSwipeIndex: 0,
+      statsSnapshot: session.currentStats,
+      presentCharacterIds: [leader.id, ...rest.map((item) => item.id)],
+      timestamp: now,
+    });
+  } else {
+    participants.forEach((item, index) => {
+      messages.push({
+        id: newId(),
+        sessionId: session.id,
+        sender: "assistant",
+        characterId: item.id,
+        characterName: item.name,
+        swipes: [item.firstMessage],
+        currentSwipeIndex: 0,
+        statsSnapshot: participantStats[item.id] ?? { ...item.initialStats },
+        presentCharacterIds: participants.map((participant) => participant.id),
+        timestamp: now + index,
+      });
+    });
+  }
+
+  await db.transaction("rw", db.characters, db.sessions, db.messages, async () => {
+    if (options?.persistCharacters?.length) {
+      await db.characters.bulkPut(options.persistCharacters);
+    }
+    await db.sessions.add(session);
+    if (messages.length > 0) await db.messages.bulkAdd(messages);
+  });
+
+  return session;
+}
+
+/** Клонирует ветку "с текущего момента" — копирует все сообщения и статы в новую сессию */
+export async function cloneSession(session: ChatSession, newTitle?: string): Promise<ChatSession> {
+  const now = Date.now();
+  const clone: ChatSession = {
+    ...session,
+    id: newId(),
+    title: newTitle ?? `${session.title} (копия)`,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.sessions.add(clone);
+
+  const messages = await db.messages.where("sessionId").equals(session.id).sortBy("timestamp");
+  const cloned: Message[] = messages.map((m) => ({ ...m, id: newId(), sessionId: clone.id }));
+  if (cloned.length) await db.messages.bulkAdd(cloned);
+
+  return clone;
+}
+
+export async function deleteSessionCascade(sessionId: string): Promise<void> {
+  await db.transaction("rw", db.sessions, db.messages, async () => {
+    await db.messages.where("sessionId").equals(sessionId).delete();
+    await db.sessions.delete(sessionId);
+  });
+}
+
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  await db.sessions.update(sessionId, { title });
+}
+
+export async function deleteCharacterCascade(characterId: string): Promise<void> {
+  const sessions = await db.sessions.where("characterId").equals(characterId).toArray();
+
+  // Если персонаж был участником чужой групповой сцены — убираем его из состава,
+  // чтобы в ветке не оставалось «призрака» без аватара и шкал.
+  const allSessions = await db.sessions.toArray();
+  const groupSessions = allSessions.filter(
+    (s) => s.characterId !== characterId && (s.characterIds ?? []).includes(characterId)
+  );
+
+  await db.transaction("rw", db.characters, db.sessions, db.messages, async () => {
+    for (const s of sessions) {
+      await db.messages.where("sessionId").equals(s.id).delete();
+    }
+    await db.sessions.where("characterId").equals(characterId).delete();
+
+    for (const s of groupSessions) {
+      const nextStats = { ...(s.participantStats ?? {}) };
+      delete nextStats[characterId];
+
+      // Личная память удалённого персонажа тоже вычищается из всех веток.
+      const nextMemory = { ...(s.participantMemory ?? {}) };
+      delete nextMemory[characterId];
+      const nextReasons = { ...(s.absentReasons ?? {}) };
+      delete nextReasons[characterId];
+      const nextRelations = (s.relations ?? []).filter(
+        (relation) =>
+          relation.from !== characterId && relation.to !== characterId
+      );
+
+      await db.sessions.update(s.id, {
+        characterIds: (s.characterIds ?? []).filter((id) => id !== characterId),
+        activeCharacterIds: s.activeCharacterIds?.filter((id) => id !== characterId),
+        absentReasons: nextReasons,
+        relations: nextRelations,
+        participantStats: nextStats,
+        participantMemory: nextMemory,
+      });
+    }
+
+    await db.characters.delete(characterId);
+  });
+}
+
+/** Перематывает ветку назад: удаляет все сообщения после указанного (включительно/невключительно) */
+export async function rewindToMessage(sessionId: string, messageId: string, keepMessage: boolean): Promise<void> {
+  const messages = await db.messages.where("sessionId").equals(sessionId).sortBy("timestamp");
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx === -1) return;
+  const cutIdx = keepMessage ? idx + 1 : idx;
+  const toDelete = messages.slice(cutIdx).map((m) => m.id);
+  if (toDelete.length) await db.messages.bulkDelete(toDelete);
+  // Записи журнала тайн, чей источник удалён откатом, тоже уходят.
+  const session = await db.sessions.get(sessionId);
+  if (session?.secretJournal?.length) {
+    const remaining = new Set(messages.slice(0, cutIdx).map((m) => m.id));
+    await db.sessions.update(sessionId, {
+      secretJournal: pruneOrphanEntries(session.secretJournal, remaining),
+    });
+  }
+}

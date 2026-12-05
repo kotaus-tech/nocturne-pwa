@@ -102,6 +102,7 @@ import { DirectorPanel } from "./DirectorPanel";
 import { ThoughtModal } from "./ThoughtModal";
 import { InputBar } from "./InputBar";
 import { MessageBubble } from "./MessageBubble";
+import { AvatarPreview } from "./AvatarPreview";
 import { NovelReader } from "./NovelReader";
 import { CharacterProfileModal } from "./CharacterProfileModal";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -455,6 +456,7 @@ export function ChatView({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [novelMode, setNovelMode] = useState(false);
   const [thoughtMessage, setThoughtMessage] = useState<Message | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<Pick<Character, "name" | "avatarUrl"> | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   /** Идёт ли сейчас фоновый апкип группы (память/хроника/офскрин-тики). */
@@ -555,6 +557,7 @@ export function ChatView({
   useEffect(() => {
     setVisibleLimit(INITIAL_PAGE_SIZE);
     setShowScrollBottom(false);
+    setAvatarPreview(null);
 
     lastToastMsgCount.current = 0;
     lastMsgIdRef.current = null;
@@ -3162,6 +3165,7 @@ export function ChatView({
                     groupScene={isGroupScene}
                     showName={startsSeries}
                     showAvatar={endsSeries}
+                    onPreviewAvatar={setAvatarPreview}
                     message={message}
                     character={speakerFor(message)}
                     userProfile={userProfile}
@@ -3479,6 +3483,8 @@ export function ChatView({
           if (target) await applyPresence(target, false, reason);
         }}
       />
+
+      <AvatarPreview character={avatarPreview} onClose={() => setAvatarPreview(null)} />
 
       <ThoughtModal
         open={!!thoughtMessage && !session.mysteryMode}

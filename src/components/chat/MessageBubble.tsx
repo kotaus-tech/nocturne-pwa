@@ -46,6 +46,7 @@ interface Props {
   showName?: boolean;
   /** Последняя реплика в серии: у неё аватар, у остальных пустое место. */
   showAvatar?: boolean;
+  onPreviewAvatar?: (character: Character) => void;
   onRetry?: () => void;
   onEdit: (text: string) => void;
   onDelete: () => void;
@@ -77,6 +78,7 @@ export function MessageBubble({
   groupScene = false,
   showName = true,
   showAvatar = true,
+  onPreviewAvatar,
   onRetry,
   onEdit,
   onDelete,
@@ -235,6 +237,7 @@ export function MessageBubble({
             src={character.avatarUrl}
             name={character.name}
             size={30}
+            onPreview={onPreviewAvatar && (() => onPreviewAvatar(character))}
             // Под пузырём может быть панель (40 px + отступ): аватар держим у
             // нижнего края самого пузыря, а не панели.
             className={cn("shrink-0", showToolbar && "mb-11")}

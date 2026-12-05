@@ -7,17 +7,11 @@ export interface FateResult {
   tag: string;
 }
 
-/** 
- * Проверка удачи (Fate Check) с 4 кинематографичными исходами:
- * - 🌟 Триумф (~15%)
- * - 🟢 Успех (~45%)
- * - 🟡 С нюансом / подвохом (~25%)
- * - 🔴 Провал (~15%)
- */
+/** Четыре равновероятных исхода проверки судьбы (по 25%). */
 export function rollFate(): FateResult {
-  const rand = Math.random() * 100;
+  const roll = Math.random();
 
-  if (rand < 15) {
+  if (roll < 0.25) {
     return {
       outcome: "triumph",
       label: "Критический триумф",
@@ -26,7 +20,7 @@ export function rollFate(): FateResult {
     };
   }
 
-  if (rand < 60) {
+  if (roll < 0.5) {
     return {
       outcome: "success",
       label: "Чистый успех",
@@ -35,7 +29,7 @@ export function rollFate(): FateResult {
     };
   }
 
-  if (rand < 85) {
+  if (roll < 0.75) {
     return {
       outcome: "twist",
       label: "Успех с нюансом",

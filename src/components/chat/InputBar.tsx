@@ -1,4 +1,6 @@
 import {
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -27,10 +29,26 @@ import { insertSecretMarker } from "../../services/secretChannel";
 import { Avatar } from "../common/Avatar";
 import { Modal } from "../common/Modal";
 import { cn } from "../../utils/cn";
+import {
+  findAddressQuery,
+  insertAddressMention,
+  rebaseAddressMention,
+  type AddressMention,
+  type AddressQuery,
+} from "./addressMention";
 
 /** Максимальная высота поля ввода: около 5 строк, дальше — прокрутка внутри поля. */
 const TEXTAREA_MAX_PX = 132;
 const TEXTAREA_MIN_PX = 44;
+const COMPOSER_TEXT_LAYOUT =
+  "whitespace-pre-wrap px-4 py-[11px] text-[15px] leading-[1.45] [overflow-wrap:break-word] [scrollbar-gutter:stable]";
+
+interface Participant {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  remote?: boolean;
+}
 
 interface Props {
   onSend: (text: string) => void;
@@ -45,15 +63,10 @@ interface Props {
   /** В ветке несколько персонажей — «Продолжить» передаёт ход следующему. */
   groupScene?: boolean;
   /** Групповая сцена: присутствующие и ожидающие дистанционные контакты. */
-  participants?: {
-    id: string;
-    name: string;
-    avatarUrl?: string;
-    remote?: boolean;
-  }[];
+  participants?: Participant[];
   /** Выбранный адресат: его ответ ждём следующим. */
   targetId?: string | null;
-  onSelectTarget?: (characterId: string) => void;
+  onSelectTarget?: (characterId: string | null) => void;
   /** «Ответь за меня»: рассказчик пишет ход игрока. secret=true — персонажи не узнают. */
   onNarrate?: (hint: string, secret: boolean) => void | boolean | Promise<boolean | void>;
   /** Режим книги: переключается из листа действий. */
@@ -91,10 +104,26 @@ export function InputBar({
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [mention, setMention] = useState<AddressMention | null>(null);
+  const [mentionQuery, setMentionQuery] = useState<AddressQuery | null>(null);
+  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
 
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  const pendingCaretRef = useRef<number | null>(null);
+  const composingRef = useRef(false);
+  const mentionListId = useId();
+  const inlineMention = mention?.participantId === targetId ? mention : null;
+  const mentionsEnabled = groupScene && !sending && !narrateMode && Boolean(onSelectTarget);
+  const matchingParticipants = mentionsEnabled && mentionQuery
+    ? (participants ?? []).filter(({ name }) =>
+        name.toLocaleLowerCase("ru-RU").includes(mentionQuery.query.toLocaleLowerCase("ru-RU"))
+      )
+    : [];
+  const mentionMenuOpen = matchingParticipants.length > 0;
+  const activeOption = Math.min(activeMentionIndex, matchingParticipants.length - 1);
 
-  const autoGrow = () => {
+  useLayoutEffect(() => {
     const element = taRef.current;
     if (!element) return;
     element.style.height = "auto";
@@ -102,10 +131,51 @@ export function InputBar({
       TEXTAREA_MAX_PX,
       Math.max(TEXTAREA_MIN_PX, element.scrollHeight)
     )}px`;
+
+    if (pendingCaretRef.current !== null) {
+      const caret = pendingCaretRef.current;
+      pendingCaretRef.current = null;
+      element.focus({ preventScroll: true });
+      element.setSelectionRange(caret, caret);
+    }
+    if (highlightRef.current) highlightRef.current.scrollTop = element.scrollTop;
+  }, [text, inlineMention]);
+
+  const setDraftText = (value: string) => {
+    setText(value);
+    if (!mention) return null;
+
+    const updated = rebaseAddressMention(mention, text, value);
+    setMention(updated);
+    if (inlineMention && !updated) onSelectTarget?.(null);
+    return inlineMention ? updated : null;
   };
 
-  const resetHeight = () => {
-    if (taRef.current) taRef.current.style.height = "auto";
+  const syncMentionQuery = (element: HTMLTextAreaElement, selected = inlineMention) => {
+    const query = mentionsEnabled && !composingRef.current && element.selectionStart === element.selectionEnd
+      ? findAddressQuery(element.value, element.selectionStart)
+      : null;
+    const next = query?.start !== selected?.start ? query : null;
+    if (next?.start !== mentionQuery?.start || next?.query !== mentionQuery?.query) {
+      setActiveMentionIndex(0);
+    }
+    setMentionQuery(next);
+  };
+
+  const selectMention = (participant: Participant) => {
+    if (!mentionQuery || !onSelectTarget) return;
+    const inserted = insertAddressMention(text, mentionQuery, participant.name);
+    pendingCaretRef.current = inserted.caret;
+    setText(inserted.value);
+    setMention({ participantId: participant.id, start: mentionQuery.start, label: inserted.label });
+    setMentionQuery(null);
+    onSelectTarget(participant.id);
+  };
+
+  const selectMenuTarget = (id: string | null) => {
+    setMention(null);
+    setMentionQuery(null);
+    onSelectTarget?.(id);
   };
 
   const send = () => {
@@ -115,10 +185,10 @@ export function InputBar({
       if (!onNarrate) return;
       const hint = text.trim();
       const mode = narrateMode;
-      setText("");
+      setDraftText("");
+      setMentionQuery(null);
       setNarrateMode(null);
       setSuggestions([]);
-      resetHeight();
       // Ход не написался (ошибка, пустой ответ, «Стоп») — возвращаем игроку его
       // подсказку и режим, чтобы повторить, а не вводить всё заново. Если за это
       // время он уже начал печатать другое, его текст не затираем.
@@ -144,11 +214,12 @@ export function InputBar({
     onSend(finalText);
 
     setText("");
+    setMention(null);
+    setMentionQuery(null);
     setOoc(false);
     setFateRoll(false);
     setNarrateMode(null);
     setSuggestions([]);
-    resetHeight();
   };
 
   /** Вставляет маркер секрета в позицию курсора и возвращает фокус в поле. */
@@ -157,14 +228,13 @@ export function InputBar({
     const start = element?.selectionStart ?? text.length;
     const end = element?.selectionEnd ?? text.length;
     const { value, caret } = insertSecretMarker(text, start, end);
-    setText(value);
+    setDraftText(value);
     // Лист закрывается анимацией: фокус возвращаем, когда поле снова доступно.
     window.setTimeout(() => {
       const field = taRef.current;
       if (!field) return;
       field.focus();
       field.setSelectionRange(caret, caret);
-      autoGrow();
     }, 220);
   };
 
@@ -183,15 +253,35 @@ export function InputBar({
   };
 
   const handleSelectSuggestion = (suggestion: string) => {
-    setText(suggestion);
+    setDraftText(suggestion);
     setSuggestions([]);
     taRef.current?.focus();
-    requestAnimationFrame(autoGrow);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
       return;
+    }
+
+    if (mentionMenuOpen) {
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        const step = event.key === "ArrowUp" ? -1 : 1;
+        const next = (activeOption + step + matchingParticipants.length) % matchingParticipants.length;
+        setActiveMentionIndex(next);
+        document.getElementById(`${mentionListId}-${next}`)?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+        event.preventDefault();
+        selectMention(matchingParticipants[activeOption]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMentionQuery(null);
+        return;
+      }
     }
 
     const isTouchDevice =
@@ -221,7 +311,8 @@ export function InputBar({
 
   const showTargets = Boolean(participants && participants.length > 1 && onSelectTarget);
   const target = participants?.find((item) => item.id === targetId) ?? null;
-  const hasChips = Boolean(narrateMode || ooc || fateRoll || target);
+  const targetChip = inlineMention ? null : target;
+  const hasChips = Boolean(narrateMode || ooc || fateRoll || targetChip);
 
   const placeholder = narrateMode
     ? narrateMode === "secret"
@@ -284,16 +375,18 @@ export function InputBar({
           {fateRoll && (
             <ActiveChip label="Кубик судьбы" onClear={() => setFateRoll(false)} tone="warning" />
           )}
-          {target && onSelectTarget && (
+          {targetChip && onSelectTarget && (
             <button
               type="button"
-              onClick={() => onSelectTarget(target.id)}
-              aria-label={`Сбросить адресата: ${target.name}`}
+              onClick={() => selectMenuTarget(null)}
+              aria-label={`Сбросить адресата: ${targetChip.name}`}
               className="chip pl-1"
             >
-              <Avatar src={target.avatarUrl} name={target.name} size={22} />
+              <Avatar src={targetChip.avatarUrl} name={targetChip.name} size={22} />
               <span className="max-w-[10rem] truncate">
-                {target.remote ? `Ответ ${target.name} · вне сцены` : `Отвечает: ${target.name}`}
+                {targetChip.remote
+                  ? `Ответ ${targetChip.name} · вне сцены`
+                  : `Отвечает: ${targetChip.name}`}
               </span>
               <X size={14} strokeWidth={2.4} aria-hidden="true" />
             </button>
@@ -309,7 +402,7 @@ export function InputBar({
           aria-haspopup="dialog"
           className={cn(
             "btn btn--secondary btn--round",
-            hasChips && "border-accent-soft-border text-accent-soft-text"
+            (hasChips || inlineMention) && "border-accent-soft-border text-accent-soft-text"
           )}
         >
           <Plus size={22} aria-hidden="true" />
@@ -317,22 +410,84 @@ export function InputBar({
 
         <div
           className={cn(
-            "flex min-w-0 flex-1 items-end rounded-[22px] border bg-[#10141d] transition-colors",
+            "relative flex min-w-0 flex-1 items-end rounded-[22px] border bg-[#10141d] transition-colors",
             "border-white/[0.1] focus-within:border-accent/60"
           )}
         >
+          {mentionMenuOpen && (
+            <ul
+              id={mentionListId}
+              role="listbox"
+              aria-label="Кто отвечает"
+              className="absolute inset-x-0 bottom-full z-30 mb-2 max-h-[35dvh] max-w-xs overflow-y-auto overscroll-contain rounded-2xl border border-glass-border bg-sheet p-1.5 shadow-xl"
+            >
+              {matchingParticipants.map((participant, index) => (
+                <li
+                  key={participant.id}
+                  id={`${mentionListId}-${index}`}
+                  role="option"
+                  aria-selected={index === activeOption}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={() => selectMention(participant)}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-sm text-content",
+                    index === activeOption ? "bg-accent-soft text-accent-soft-text" : "hover:bg-glass-strong"
+                  )}
+                >
+                  <span aria-hidden="true"><Avatar src={participant.avatarUrl} name={participant.name} size={26} /></span>
+                  <span className="min-w-0 truncate">{participant.name}</span>
+                  {participant.remote && <span className="ml-auto shrink-0 text-xs text-content-muted">вне сцены</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {inlineMention && (
+            <div
+              ref={highlightRef}
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit] text-content",
+                COMPOSER_TEXT_LAYOUT
+              )}
+            >
+              {text.slice(0, inlineMention.start)}
+              <span className="rounded-sm bg-accent/15 text-accent-soft-text">{inlineMention.label}</span>
+              {text.slice(inlineMention.start + inlineMention.label.length)}
+              {text.endsWith("\n") ? "\u200b" : null}
+            </div>
+          )}
           <textarea
             ref={taRef}
             rows={1}
             value={text}
             onChange={(e) => {
-              setText(e.target.value);
-              autoGrow();
+              const selected = setDraftText(e.currentTarget.value);
+              syncMentionQuery(e.currentTarget, selected);
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              setMentionQuery(null);
+            }}
+            onCompositionEnd={(e) => {
+              composingRef.current = false;
+              syncMentionQuery(e.currentTarget);
+            }}
+            onSelect={(e) => syncMentionQuery(e.currentTarget)}
+            onBlur={() => setMentionQuery(null)}
+            onScroll={(e) => {
+              if (highlightRef.current) highlightRef.current.scrollTop = e.currentTarget.scrollTop;
             }}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             aria-label="Сообщение"
-            className="block min-h-[44px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-4 py-[11px] text-[15px] leading-[1.45] text-content placeholder:text-content-muted focus:outline-none"
+            aria-autocomplete={mentionsEnabled ? "list" : undefined}
+            aria-controls={mentionMenuOpen ? mentionListId : undefined}
+            aria-activedescendant={mentionMenuOpen ? `${mentionListId}-${activeOption}` : undefined}
+            className={cn(
+              "relative block min-h-[44px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent placeholder:text-content-muted focus:outline-none",
+              COMPOSER_TEXT_LAYOUT,
+              inlineMention ? "text-transparent caret-content" : "text-content"
+            )}
           />
         </div>
 
@@ -431,7 +586,7 @@ export function InputBar({
                 <button
                   type="button"
                   aria-pressed={!targetId}
-                  onClick={() => runAction(() => targetId && onSelectTarget(targetId))}
+                  onClick={() => runAction(() => selectMenuTarget(null))}
                   className="chip chip--lg"
                 >
                   Авто
@@ -442,7 +597,7 @@ export function InputBar({
                     type="button"
                     aria-pressed={targetId === participant.id}
                     disabled={sending}
-                    onClick={() => runAction(() => onSelectTarget(participant.id))}
+                    onClick={() => runAction(() => selectMenuTarget(targetId === participant.id ? null : participant.id))}
                     className={cn(
                       "chip chip--lg pl-1.5 disabled:opacity-40",
                       participant.remote && "border-sky-300/30"

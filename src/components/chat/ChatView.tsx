@@ -3308,11 +3308,7 @@ export function ChatView({
                 : undefined
             }
             targetId={activeTarget?.id ?? null}
-            onSelectTarget={(characterId) =>
-              setTargetCharacterId((prev) =>
-                prev === characterId ? null : characterId
-              )
-            }
+            onSelectTarget={setTargetCharacterId}
           />
         </div>
       </div>

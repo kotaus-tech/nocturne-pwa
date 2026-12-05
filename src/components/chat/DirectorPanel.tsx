@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   Clapperboard,
+  Camera,
   Copy,
   EyeOff,
   Pencil,
@@ -53,6 +54,7 @@ import {
   copySynopsisFromSession,
   mysteryModePatch,
 } from "../../services/mysteryMode";
+import { isNarrativeMetaHidden } from "../../services/narrativePov";
 import type { SummaryRefreshResult } from "../../services/memoryEngine";
 import { journalAlias } from "../../services/secretChannel";
 import type { SecretEntry } from "../../types";
@@ -99,8 +101,6 @@ interface Props {
   onToggleSuspenseMode?: (enabled: boolean) => void;
   onToggleNaturalSpeech?: (enabled: boolean) => void;
   onToggleToasts?: (enabled: boolean) => void;
-  /** Режим тайны: переключение через подтверждение; пишет флаг сессии. */
-  onToggleMysteryMode?: (enabled: boolean) => void;
   onTogglePacing?: (enabled: boolean) => void;
   onUpdateThoughtMode?: (mode: ThoughtMode) => void;
   onOpenInspector?: () => void;
@@ -129,6 +129,13 @@ interface Props {
 }
 
 type DirectorTab = "scene" | "group" | "memory" | "more";
+
+const WALLPAPER_FILTERS = [
+  { id: "all", label: "Все" },
+  { id: "scenes", label: "Сцены" },
+  { id: "gradients", label: "Градиенты" },
+  { id: "vectors", label: "Векторные SVG" },
+] as const;
 
 /** Вкладки панели: сцена, состав, память и служебное. */
 const DIRECTOR_TABS: SegmentOption<DirectorTab>[] = [
@@ -461,7 +468,6 @@ export function DirectorPanel({
   onToggleSuspenseMode,
   onToggleNaturalSpeech,
   onToggleToasts,
-  onToggleMysteryMode,
   onTogglePacing,
   onUpdateThoughtMode,
   onOpenInspector,
@@ -503,6 +509,7 @@ export function DirectorPanel({
   /** Целевое значение режима тайны, пока открыт диалог подтверждения. */
   const [mysteryConsent, setMysteryConsent] = useState<boolean | null>(null);
   const mystery = Boolean(session.mysteryMode);
+  const hideNarrativeMeta = isNarrativeMetaHidden(session);
   const [summaryCopied, setSummaryCopied] = useState(false);
   const [showToasts, setShowToasts] = useState(session.showRelationshipToasts !== false);
   const [realisticPacing, setRealisticPacing] = useState(session.realisticPacing !== false);
@@ -719,7 +726,7 @@ export function DirectorPanel({
   const [urlDialogOpen, setUrlDialogOpen] = useState(false);
   const [failedWallpaper, setFailedWallpaper] = useState<string | null>(null);
 
-  const [presetTab, setPresetTab] = useState<"all" | "gradients" | "vectors">("all");
+  const [presetTab, setPresetTab] = useState<(typeof WALLPAPER_FILTERS)[number]["id"]>("all");
 
   const id = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -872,10 +879,16 @@ export function DirectorPanel({
     const next = mysteryConsent;
     setMysteryConsent(null);
     if (next === null) return;
-    const patch = mysteryModePatch(next);
     if (next) setShowToasts(false);
-    if (onToggleMysteryMode) onToggleMysteryMode(next);
-    else await db.sessions.update(session.id, patch);
+    await db.sessions.update(session.id, (current) => {
+      Object.assign(current, mysteryModePatch(next, current));
+    });
+  };
+
+  const handleToggleNarrativeMeta = async () => {
+    await db.sessions.update(session.id, (current) => {
+      current.hideNarrativeMeta = !isNarrativeMetaHidden(current);
+    });
   };
 
   const handleCopySynopsis = async () => {
@@ -1085,49 +1098,33 @@ export function DirectorPanel({
 
                 {/* Заготовки */}
                 <div className="mt-4 space-y-2.5">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-content-secondary">
                       <Palette size={14} className="text-accent shrink-0" />
                       <span>Атмосферные заготовки</span>
                     </span>
 
-                    <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.06] bg-surface-2 p-1 sm:flex sm:w-auto">
-                      <button
-                        type="button"
-                        onClick={() => setPresetTab("all")}
-                        className={cn(
-                          "rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-center transition-all",
-                          presetTab === "all"
-                            ? "bg-accent/20 text-accent shadow-sm"
-                            : "text-content-muted hover:text-content"
-                        )}
-                      >
-                        Все
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetTab("gradients")}
-                        className={cn(
-                          "rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-center transition-all",
-                          presetTab === "gradients"
-                            ? "bg-accent/20 text-accent shadow-sm"
-                            : "text-content-muted hover:text-content"
-                        )}
-                      >
-                        Градиенты
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPresetTab("vectors")}
-                        className={cn(
-                          "rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-center transition-all",
-                          presetTab === "vectors"
-                            ? "bg-accent/20 text-accent shadow-sm"
-                            : "text-content-muted hover:text-content"
-                        )}
-                      >
-                        Векторные SVG
-                      </button>
+                    <div
+                      role="group"
+                      aria-label="Виды фона"
+                      className="flex max-w-full flex-wrap gap-1 rounded-xl border border-white/[0.06] bg-surface-2 p-1"
+                    >
+                      {WALLPAPER_FILTERS.map(({ id, label }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setPresetTab(id)}
+                          aria-pressed={presetTab === id}
+                          className={cn(
+                            "rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-center transition-all",
+                            presetTab === id
+                              ? "bg-accent/20 text-accent shadow-sm"
+                              : "text-content-muted hover:text-content"
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
@@ -1140,6 +1137,7 @@ export function DirectorPanel({
                         <button
                           key={preset.id}
                           type="button"
+                          aria-pressed={isSelected}
                           onClick={() => {
                             setWallpaperError(null);
                             onUpdateWallpaper(preset.url);
@@ -1154,7 +1152,9 @@ export function DirectorPanel({
                           <div className="relative aspect-[16/9] w-full overflow-hidden bg-black">
                             <img
                               src={preset.url}
-                              alt={preset.name}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
                               className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                             />
                             {isSelected && (
@@ -1163,8 +1163,8 @@ export function DirectorPanel({
                               </span>
                             )}
                           </div>
-                          <div className="bg-surface-2/90 px-2 py-1">
-                            <p className="truncate text-[11px] font-semibold text-zinc-200 group-hover:text-accent">
+                          <div className="flex-1 bg-surface-2/90 px-2 py-1.5">
+                            <p className="line-clamp-2 min-h-7 text-[11px] font-semibold leading-[14px] text-zinc-200 group-hover:text-accent">
                               {preset.name}
                             </p>
                           </div>
@@ -1267,6 +1267,13 @@ export function DirectorPanel({
                   Режимы повествования
                 </h3>
                 <div className="divide-y divide-white/[0.06]">
+                  <SettingSwitch
+                    label="Отключение мета-информации"
+                    description="Описания передают восприятие игрока, скрытые мысли и мотивы остаются в подтексте. Режим тайны включает эту настройку автоматически, и её можно выключить отдельно."
+                    checked={hideNarrativeMeta}
+                    onToggle={() => void handleToggleNarrativeMeta()}
+                    icon={Camera}
+                  />
                   <SettingSwitch
                     label="Живая речь (Natural Spoken)"
                     description="Разговорный стиль без книжного пафоса. Заминки, естественные интонации и эмоциональный накал."
@@ -2190,7 +2197,7 @@ export function DirectorPanel({
                 <div className="divide-y divide-white/[0.06]">
                   <SettingSwitch
                     label="Режим тайны"
-                    description="Скрывает в интерфейсе мысли, внутренний мир, уведомления, синопсис, факты, дневник и личную память. Модель получает всё как прежде; аналитика отношений остаётся видимой."
+                    description="Скрывает мысли, внутренний мир, уведомления, синопсис, факты, дневник и личную память. Включает «Отключение мета-информации» в режимах повествования. Аналитика отношений остаётся видимой."
                     checked={mystery}
                     onToggle={() => setMysteryConsent(!mystery)}
                     icon={EyeOff}
@@ -2229,7 +2236,7 @@ export function DirectorPanel({
             <EyeOff size={20} className="mt-0.5 shrink-0 text-warning" />
             <p className="text-xs font-medium leading-relaxed text-content">
               {mysteryConsent
-                ? "Мысли персонажей, внутренний мир, уведомления отношений, синопсис, факты, дневник, заметки и личная память будут скрыты в интерфейсе. Модель получает всё как прежде, данные не меняются. Уведомления отношений выключатся и заблокируются до выхода из режима. Аналитика отношений остаётся видимой."
+                ? "Мысли персонажей, внутренний мир, уведомления отношений, синопсис, факты, дневник, заметки и личная память будут скрыты в интерфейсе. Уведомления отношений выключатся и заблокируются до выхода из режима. Аналитика отношений остаётся видимой. Включится «Отключение мета-информации». Эту настройку можно выключить отдельно в режимах повествования."
                 : "Все скрытые данные снова будут видны. Уведомления отношений останутся выключенными: включить их можно вручную."}
             </p>
           </div>

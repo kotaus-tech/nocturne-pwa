@@ -743,6 +743,7 @@ export function sanitizeSession(raw: Partial<ChatSession>): ChatSession {
     dynamicEvents: Boolean(raw?.dynamicEvents),
     suspenseMode: Boolean(raw?.suspenseMode),
     mysteryMode: Boolean(raw?.mysteryMode),
+    hideNarrativeMeta: typeof raw?.hideNarrativeMeta === "boolean" ? raw.hideNarrativeMeta : undefined,
     secretJournal: sanitizeSecretJournal(raw?.secretJournal),
     naturalSpeech: Boolean(raw?.naturalSpeech),
     showRelationshipToasts: raw?.showRelationshipToasts !== false,
@@ -881,6 +882,10 @@ export function sanitizeMessage(raw: any): Message {
         : undefined,
     sender,
     swipes,
+    fate: sender === "user" && Number.isInteger(raw?.fate?.roll) &&
+      raw.fate.roll >= 1 && raw.fate.roll <= 20
+      ? { roll: raw.fate.roll, revealed: raw.fate.revealed === true }
+      : undefined,
     currentSwipeIndex: typeof raw?.currentSwipeIndex === "number"
       ? Math.max(0, Math.min(raw.currentSwipeIndex, swipes.length - 1))
       : 0,

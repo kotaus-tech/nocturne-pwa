@@ -24,6 +24,7 @@ import { MysteryPlaceholder } from "../common/MysteryPlaceholder";
 import { CharacterSheet } from "../characters/CharacterSheet";
 import { CharacterEditor } from "../characters/CharacterEditor";
 import { PortraitCard } from "../characters/PortraitCard";
+import { cn } from "../../utils/cn";
 import { formatChatListTime } from "../../utils/date";
 
 interface HomePageProps {
@@ -33,6 +34,12 @@ interface HomePageProps {
   onCreate: (kind: CreateKind) => void;
   onOpenSearch: () => void;
 }
+
+const CREATE_ACTIONS = [
+  { kind: "menu", label: "Новый персонаж", Icon: Plus },
+  { kind: "group", label: "Групповая сцена", Icon: Users },
+  { kind: "import", label: "Импорт карточки", Icon: Upload },
+] as const;
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -232,13 +239,13 @@ function LinkRow({
     <button
       type="button"
       onClick={onClick}
-      className="glass-row flex min-h-[58px] w-full items-center gap-3 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+      className="glass-row relative flex min-h-[70px] w-full min-w-0 items-center gap-3 px-3.5 py-2 text-left transition-colors first:rounded-t-2xl last:rounded-b-2xl hover:bg-white/[0.03] focus-visible:z-10 sm:px-4"
     >
       <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-accent/[0.14] text-[#c4b5fd]">
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-semibold text-content">{title}</span>
+        <span className="block truncate text-sm font-semibold text-content">{title}</span>
         <span className="block truncate text-xs text-content-secondary">{hint}</span>
       </span>
       <ChevronRight size={18} className="shrink-0 text-content-muted" aria-hidden="true" />
@@ -396,32 +403,28 @@ export function HomePage({ onNavigate, onOpenSession, onCreate, onOpenSearch }: 
             </section>
           )}
 
-          <div className="grid grid-cols-3 gap-2 px-4 lg:max-w-[560px] lg:px-0">
-            <button
-              type="button"
-              onClick={() => onCreate("menu")}
-              className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-accent/35 bg-accent/10 px-1 text-xs font-semibold text-accent-soft-text transition-colors hover:bg-accent/15"
-            >
-              <Plus size={20} aria-hidden="true" />
-              <span>Новый персонаж</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onCreate("group")}
-              className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-glass-border bg-glass px-1 text-xs font-semibold text-content transition-colors hover:bg-glass-strong"
-            >
-              <Users size={20} aria-hidden="true" />
-              <span>Групповая сцена</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onCreate("import")}
-              className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-glass-border bg-glass px-1 text-xs font-semibold text-content transition-colors hover:bg-glass-strong"
-            >
-              <Upload size={20} aria-hidden="true" />
-              <span>Импорт карточки</span>
-            </button>
-          </div>
+          <section aria-label="Быстрые действия" className="grid grid-cols-3 gap-2 px-4 sm:gap-3.5 lg:px-0">
+            {CREATE_ACTIONS.map(({ kind, label, Icon }) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => onCreate(kind)}
+                className={cn(
+                  "flex min-h-[76px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-2xl border px-1.5 py-2.5 text-center text-xs font-semibold leading-tight transition-colors sm:min-h-[70px] sm:flex-row sm:gap-3 sm:px-3 sm:text-sm",
+                  kind === "menu"
+                    ? "border-accent/35 bg-accent/10 text-accent-soft-text hover:bg-accent/15"
+                    : "border-glass-border bg-glass text-content hover:bg-glass-strong"
+                )}
+              >
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-current/5 sm:size-9">
+                  <Icon size={19} aria-hidden="true" />
+                </span>
+                <span className="grid min-h-[2.5em] min-w-0 place-items-center text-balance sm:min-h-0">
+                  {label}
+                </span>
+              </button>
+            ))}
+          </section>
 
           <section aria-label="Персонажи" className="space-y-2.5">
             <SectionHeader
@@ -475,15 +478,15 @@ export function HomePage({ onNavigate, onOpenSession, onCreate, onOpenSearch }: 
             )}
           </section>
 
-          <section aria-label="Ещё" className="px-4 lg:max-w-[560px] lg:px-0">
-            <div className="glass-card overflow-hidden">
+          <section aria-label="Ещё" className="grid gap-3.5 px-4 md:grid-cols-2 lg:px-0">
+            <div className="glass-card grid min-w-0 auto-rows-fr">
               <LinkRow
                 icon={<Avatar src={data?.profile.avatarUrl} name={profileName} size={34} />}
                 title="Моя персона"
                 hint={`${profileName} · главный герой своих историй`}
                 onClick={() => onNavigate("persona")}
               />
-              {latestFact && (
+              {latestFact ? (
                 <LinkRow
                   icon={<BrainCircuit size={18} aria-hidden="true" />}
                   title={`Не забыть · ${latestFact.characterName}`}
@@ -496,8 +499,15 @@ export function HomePage({ onNavigate, onOpenSession, onCreate, onOpenSearch }: 
                   }
                   onClick={() => onNavigate("memory")}
                 />
+              ) : (
+                <LinkRow
+                  icon={<BrainCircuit size={18} aria-hidden="true" />}
+                  title="Память"
+                  hint="Факты и обещания из ваших диалогов"
+                  onClick={() => onNavigate("memory")}
+                />
               )}
-              {latestDiaryEntry && (
+              {latestDiaryEntry ? (
                 <LinkRow
                   icon={<NotebookPen size={18} aria-hidden="true" />}
                   title={`Невысказанное · ${latestDiaryEntry.characterName}`}
@@ -510,16 +520,7 @@ export function HomePage({ onNavigate, onOpenSession, onCreate, onOpenSearch }: 
                   }
                   onClick={() => onNavigate("diary")}
                 />
-              )}
-              {!latestFact && (
-                <LinkRow
-                  icon={<BrainCircuit size={18} aria-hidden="true" />}
-                  title="Память"
-                  hint="Факты и обещания из ваших диалогов"
-                  onClick={() => onNavigate("memory")}
-                />
-              )}
-              {!latestDiaryEntry && (
+              ) : (
                 <LinkRow
                   icon={<NotebookPen size={18} aria-hidden="true" />}
                   title="Дневники"
@@ -527,6 +528,8 @@ export function HomePage({ onNavigate, onOpenSession, onCreate, onOpenSearch }: 
                   onClick={() => onNavigate("diary")}
                 />
               )}
+            </div>
+            <div className="glass-card grid min-w-0 auto-rows-fr">
               <LinkRow
                 icon={<BookOpen size={18} aria-hidden="true" />}
                 title="Миры и знания"

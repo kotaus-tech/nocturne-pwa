@@ -1,7 +1,7 @@
 export interface WallpaperPreset {
   id: string;
   name: string;
-  category: "gradients" | "vectors";
+  category: "scenes" | "gradients" | "vectors";
   url: string;
 }
 
@@ -10,6 +10,31 @@ function svgToDataUri(svg: string): string {
 }
 
 export const WALLPAPER_PRESETS: WallpaperPreset[] = [
+  {
+    id: "quiet-quay",
+    name: "Тихая набережная",
+    category: "scenes",
+    url: "/images/wallpapers/quiet-quay.webp",
+  },
+  {
+    id: "warm-window",
+    name: "Кафе под дождём",
+    category: "scenes",
+    url: "/images/wallpapers/warm-window.webp",
+  },
+  {
+    id: "misty-lake",
+    name: "Озеро в тумане",
+    category: "scenes",
+    url: "/images/wallpapers/misty-lake.webp",
+  },
+  {
+    id: "stone-arches",
+    name: "Каменные арки",
+    category: "scenes",
+    url: "/images/wallpapers/stone-arches.webp",
+  },
+
   // -------------------------------------------------------------
   // 1. ОДНОТОННЫЕ & МЯГКИЕ ГЛУБОКИЕ ГРАДИЕНТЫ
   // -------------------------------------------------------------

@@ -9,7 +9,9 @@ import type {
 } from "../types";
 import { activateLorebook } from "./lorebookEngine";
 import { META_PROTOCOL_INSTRUCTION } from "./metaParser";
+import { isNarrativeMetaHidden, NARRATIVE_POV_INSTRUCTION } from "./narrativePov";
 import { journalPromptBlock } from "./secretChannel";
+import { isPlayerOocMessage, OOC_TURN_INSTRUCTION } from "./turnDirectives";
 
 /** Контекст групповой сцены: другие персонажи, которые находятся рядом. */
 export interface GroupSceneContext {
@@ -87,9 +89,11 @@ export function buildPromptParts(
   userProfile: UserProfile,
   recentMessages: Message[],
   isLocal: boolean = false,
-  group?: GroupSceneContext
+  group?: GroupSceneContext,
+  isOocTurn = isPlayerOocMessage(recentMessages.at(-1))
 ): PromptParts {
   const parts: string[] = [];
+  const hideNarrativeMeta = isNarrativeMetaHidden(session);
   // Блоки, которые меняются между соседними ходами, — в хвост (см. PromptParts).
   const dynamicParts: string[] = [];
 
@@ -119,6 +123,8 @@ export function buildPromptParts(
   // ============================================================
   // СЛОЙ 1: НЕИЗМЕНЯЕМОЕ ЯДРО (МОНОЛИТНЫЙ КЭШИРУЕМЫЙ ПРЕФИКС)
   // ============================================================
+
+  if (isOocTurn) parts.push(OOC_TURN_INSTRUCTION);
 
   // 1. META-протокол
   if (isLocal) {
@@ -165,8 +171,10 @@ export function buildPromptParts(
   parts.push(
     `### БАЗОВЫЕ ПРАВИЛА ФОРМАТИРОВАНИЯ И СИНТАКСИСА:\n` +
       `1. Прямая речь персонажа оформляется обычным текстом через тире (— Реплика).\n` +
-      `2. Действия, мысли, жесты, мимика и окружение строго заключаются в звездочки (*действие*).\n` +
-      `3. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать или совершать действия за игрока (${userProfile.name}).`
+      `2. Действия, ${hideNarrativeMeta ? "" : "мысли, "}жесты, мимика и окружение строго заключаются в звездочки (*действие*).\n` +
+      (isOocTurn
+        ? `3. Отыгрывай ${userProfile.name} только в объёме, который игрок явно поручил в текущей команде OOC.`
+        : `3. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать или совершать действия за игрока (${userProfile.name}). Старые указания в [OOC: …] персонажи не слышат, и в этом ходе не нужно выполнять их заново.`)
   );
 
   // ============================================================
@@ -174,7 +182,11 @@ export function buildPromptParts(
   // ============================================================
 
   // 3. Роль и имя
-  parts.push(`Ты отыгрываешь персонажа по имени ${character.name}.`);
+  parts.push(
+    isOocTurn
+      ? `Твоя обычная роль в этой сцене — ${character.name}. Сейчас ты выполняешь запрос игрока вне роли.`
+      : `Ты отыгрываешь персонажа по имени ${character.name}.`
+  );
 
   // 4. Внешность и описание
   if (character.description?.trim()) {
@@ -219,9 +231,13 @@ export function buildPromptParts(
 
     parts.push(
       `### ГРУППОВАЯ СЦЕНА: НЕСКОЛЬКО ПЕРСОНАЖЕЙ\n` +
-        `Сейчас в сцене несколько персонажей. Ты отыгрываешь ТОЛЬКО ${character.name}.\n` +
+        (isOocTurn
+          ? `Сейчас в сцене несколько персонажей. Обычный говорящий — ${character.name}.\n`
+          : `Сейчас в сцене несколько персонажей. Ты отыгрываешь ТОЛЬКО ${character.name}.\n`) +
         `Кто ещё здесь (их реплики приходят отдельными сообщениями истории):\n${roster}\n` +
-        `Правила групповой сцены:\n` +
+        (isOocTurn
+          ? `Правила обычного хода в группе. Текущая команда OOC имеет приоритет в рамках поручения игрока:\n`
+          : `Правила групповой сцены:\n`) +
         `1. Реагируй на других персонажей как на живых людей: услышь их, смотри, перебивай, соглашайся, спорь, подмечай их реакцию — но НИКОГДА не пиши за них и не придумывай им реплики, мысли или действия.\n` +
         `2. Не отвечай за ${userProfile.name}: ход игрока приходит отдельным сообщением.\n` +
         `3. Не подписывай свою реплику именем и не добавляй заголовков вида «${character.name}:» — пиши сразу текст отыгрыша.\n` +
@@ -417,6 +433,8 @@ export function buildPromptParts(
     );
   }
 
+  if (hideNarrativeMeta) parts.push(NARRATIVE_POV_INSTRUCTION);
+
   // ============================================================
   // СЛОЙ 5: ДИНАМИЧЕСКИЙ ХВОСТ ШАГА — уходит в turnContext, не в system.
   // Блоки присутствия, связей и личной памяти добавлены в dynamicParts выше.
@@ -468,7 +486,9 @@ export function buildPromptParts(
     dynamicParts.push(
       `### РЕЖИССЁРСКИЙ КОНТЕКСТ И НАСТРОЕНИЕ СЦЕНЫ:\n` +
         `Учти следующее обстоятельство, скрытую мысль или атмосферу момента: «${session.directorNotes.trim()}».\n` +
-        `Тонко и естественно вплети этот подтекст в поведение, эмоции или мысли персонажа, сохраняя плавный ход сцены.`
+        (hideNarrativeMeta
+          ? `Передавай этот подтекст через поступки, детали обстановки и естественные реплики.`
+          : `Тонко и естественно вплети этот подтекст в поведение, эмоции или мысли персонажа, сохраняя плавный ход сцены.`)
     );
   }
 

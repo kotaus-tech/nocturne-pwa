@@ -143,7 +143,8 @@ export function PromptInspectorModal({
 
   // Сборка массива реплик turns (история окна)
   const historyTurns = useMemo(() => {
-    if (!roster) return messagesToTurns(characterMessages);
+    const options = { hidePendingFate: true };
+    if (!roster) return messagesToTurns(characterMessages, undefined, options);
 
     const namesById = new Map(roster.map((item) => [item.id, item.name]));
 
@@ -151,7 +152,7 @@ export function PromptInspectorModal({
       const authorId = message.characterId ?? character.id;
       if (authorId === activeSpeaker.id) return undefined;
       return namesById.get(authorId) || message.characterName;
-    });
+    }, options);
   }, [characterMessages, roster, activeSpeaker.id, character.id]);
 
   // Хвост хода: контекст без директивы. Директива продолжения/инициативы и

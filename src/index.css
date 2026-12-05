@@ -721,7 +721,29 @@ input[type="radio"] {
   animation: typing-dot 1s ease-in-out infinite;
 }
 
+@keyframes fate-die-roll {
+  0% { transform: translateY(1px) rotate(-105deg) scale(0.84); }
+  44% { transform: translateY(-8px) rotate(64deg) scale(1.13); }
+  78% { transform: translateY(2px) rotate(-18deg) scale(0.94); }
+  100% { transform: translateY(0) rotate(0) scale(1); }
+}
+
+@keyframes fate-result-reveal {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.fate-die--rolling {
+  animation: fate-die-roll 480ms ease-out both;
+}
+
+.fate-result--revealing {
+  animation: fate-result-reveal 180ms ease-out 480ms both;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .fate-die--rolling,
+  .fate-result--revealing,
   .shimmer,
   .typing-dot,
   .animate-spin,

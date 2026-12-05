@@ -160,6 +160,7 @@ export function buildOffscreenRelationsDigest(params: {
 export function buildOffscreenTickPrompt(params: {
   characterName: string;
   userName: string;
+  hideNarrativeMeta?: boolean;
   absentReason?: string;
   privateNotes: string[];
   intentionText?: string | null;
@@ -225,7 +226,10 @@ ${userName} и ради текущей сцены — но это не знач�
 6. Если персонаж решает попытаться выйти на связь с ${userName} дистанционно (написать
    сообщение, позвонить, никак не появляясь физически) — заполни contactAction. Такое решение
    должно быть оправдано её характером и текущим эмоциональным состоянием, а не происходить
-   просто потому, что "было бы интересно". Не делай это часто.
+   просто потому, что "было бы интересно". Не делай это часто.${params.hideNarrativeMeta ? `
+7. В contactAction.text пиши только то, что ${userName} увидит или услышит в этом контакте.
+   Для сообщения или поста это их текст, для пропущенного звонка — сам факт звонка.
+   Оставь скрытые мысли, мотивы и происходящее за кадром во внутренних полях JSON.` : ""}
 
 Ответь СТРОГО в формате JSON:
 {

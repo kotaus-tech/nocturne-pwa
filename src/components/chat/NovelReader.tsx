@@ -1,89 +1,27 @@
-import {
-  Dices,
-  Sparkles,
-  CheckCircle2,
-  AlertCircle,
-  XCircle,
-} from "lucide-react";
 import { renderRoleplayText } from "../../utils/textRenderer";
-import {
-  parseFateTag,
-  type FateOutcome,
-} from "../../services/dice";
+import { parseFateTag } from "../../services/dice";
 import type {
   Character,
   Message,
   UserProfile,
 } from "../../types";
 import { cn } from "../../utils/cn";
+import { FateBadge } from "./FateBadge";
 
 interface NovelReaderProps {
   messages: Message[];
   character: Character;
   userProfile: UserProfile;
+  revealingFateId?: string | null;
   /** Групповая сцена: имя автора конкретной реплики. */
   resolveSpeakerName?: (message: Message) => string;
-}
-
-function NovelFateLabel({
-  outcome,
-  label,
-}: {
-  outcome: FateOutcome;
-  label: string;
-}) {
-  const appearances = {
-    triumph: {
-      icon: Sparkles,
-      color: "text-success",
-    },
-    success: {
-      icon: CheckCircle2,
-      color: "text-info",
-    },
-    twist: {
-      icon: AlertCircle,
-      color: "text-warning",
-    },
-    fail: {
-      icon: XCircle,
-      color: "text-danger",
-    },
-  };
-
-  const appearance = appearances[outcome] || appearances.success;
-  const Icon = appearance.icon;
-
-  return (
-    <div
-      className={cn(
-        "mb-3 flex items-start gap-2 font-sans text-xs font-medium leading-relaxed",
-        appearance.color
-      )}
-    >
-      <Dices
-        size={15}
-        aria-hidden="true"
-        className="mt-0.5 shrink-0"
-      />
-
-      <span className="min-w-0 [overflow-wrap:anywhere]">
-        {label}
-      </span>
-
-      <Icon
-        size={15}
-        aria-hidden="true"
-        className="mt-0.5 shrink-0"
-      />
-    </div>
-  );
 }
 
 export function NovelReader({
   messages,
   character,
   userProfile,
+  revealingFateId,
   resolveSpeakerName,
 }: NovelReaderProps) {
   return (
@@ -123,11 +61,14 @@ export function NovelReader({
                   aria-label={`Сообщение: ${senderName}`}
                   className="min-w-0"
                 >
-                  {fateInfo && (
-                    <NovelFateLabel
-                      outcome={fateInfo.outcome}
-                      label={fateInfo.label}
-                    />
+                  {(message.fate || fateInfo) && (
+                    <div className="mb-3">
+                      <FateBadge
+                        fate={message.fate}
+                        legacy={fateInfo}
+                        animate={message.id === revealingFateId}
+                      />
+                    </div>
                   )}
 
                   {isOOC && (

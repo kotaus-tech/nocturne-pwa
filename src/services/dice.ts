@@ -1,44 +1,51 @@
 export type FateOutcome = "triumph" | "success" | "twist" | "fail";
 
 export interface FateResult {
+  roll: number;
   outcome: FateOutcome;
   label: string;
   subtext: string;
   tag: string;
 }
 
-/** Четыре равновероятных исхода проверки судьбы (по 25%). */
+/** У каждого из четырёх исходов по пять граней d20. */
 export function rollFate(): FateResult {
-  const roll = Math.random();
+  return fateResultForRoll(Math.floor(Math.random() * 20) + 1);
+}
 
-  if (roll < 0.25) {
+export function fateResultForRoll(roll: number): FateResult {
+  if (roll >= 16) {
     return {
+      roll,
       outcome: "triumph",
-      label: "Критический триумф",
+      label: "Превосходно",
       subtext: "Идеальное попадание, яркий восторг",
       tag: `[🎲 Проверка судьбы: Триумф (Действие удалось великолепно, вызови восхищение или яркую взаимность!)]`,
     };
   }
 
-  if (roll < 0.5) {
+  if (roll >= 11) {
     return {
+      roll,
       outcome: "success",
-      label: "Чистый успех",
+      label: "Успех",
       subtext: "Всё прошло гладко и уверенно",
       tag: `[🎲 Проверка судьбы: Успех (Действие удалось без помех)]`,
     };
   }
 
-  if (roll < 0.75) {
+  if (roll >= 6) {
     return {
+      roll,
       outcome: "twist",
-      label: "Успех с нюансом",
+      label: "С нюансом",
       subtext: "Удалось, но возникла неловкость или подвох",
       tag: `[🎲 Проверка судьбы: С нюансом (Задуманное удалось, НО возникла неловкая деталь, заминка, смущение или лёгкий подвох)]`,
     };
   }
 
   return {
+    roll,
     outcome: "fail",
     label: "Неудача",
     subtext: "Пошло не по плану, помеха",

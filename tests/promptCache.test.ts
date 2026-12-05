@@ -13,7 +13,8 @@ import {
   type ChatTurn,
 } from "../src/services/apiClient";
 import { buildAssistantLabeler } from "../src/services/groupScene";
-import { buildRoleplayTurnDirective } from "../src/services/turnDirectives";
+import { buildRoleplayTurnDirective, OOC_TURN_INSTRUCTION } from "../src/services/turnDirectives";
+import { NARRATIVE_POV_INSTRUCTION } from "../src/services/narrativePov";
 import { DEFAULT_API_CONFIG, DEFAULT_STATS } from "../src/types";
 import type {
   ApiConfig,
@@ -190,6 +191,79 @@ function groupTurn(
 }
 
 const openaiMessages = (body: any) => body.messages as { role: string; content: string }[];
+
+describe("команды игрока вне роли", () => {
+  const command = "[OOC: Напиши за меня, как я открываю дверь.]";
+  const messages = [...history(6), { ...userMessage(6), swipes: [command] }];
+
+  it("передаёт разрешение на ход игрока в системном промпте группового ответа", async () => {
+    const speaker = { ...aya, systemPrompt: "Никогда не действуй за игрока." };
+    const session = baseSession({ isGroup: true, characterIds: [aya.id, mira.id] });
+    const turn = groupTurn(messages, speaker, { others: [mira] }, session);
+
+    await callLLM(openaiConfig, turn.system, turn.turns, () => {});
+
+    const turns = openaiMessages(bodies[0]);
+    expect(turns[0].role).toBe("system");
+    expect(turns[0].content.startsWith(OOC_TURN_INSTRUCTION)).toBe(true);
+    expect(turns[0].content).toContain("Текущая команда OOC имеет приоритет");
+    expect(turns[0].content).not.toContain("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать");
+    expect(turns).toContainEqual({ role: "user", content: command });
+  });
+
+  it("возвращает правила обычного хода после ответа и на ручном продолжении", () => {
+    const pastCommand = soloTurn([...messages, assistantMessage(7), userMessage(8)]);
+    const continuePrompt = buildPromptParts(aya, baseSession(), player, messages, false, undefined, false);
+
+    for (const prompt of [pastCommand.system, continuePrompt.system]) {
+      expect(prompt).not.toContain(OOC_TURN_INSTRUCTION);
+      expect(prompt).toContain("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать");
+    }
+  });
+
+  it("не воспринимает OOC от персонажа как команду игрока", () => {
+    const turn = soloTurn([...messages, { ...assistantMessage(7), swipes: [command] }]);
+    expect(turn.system).not.toContain(OOC_TURN_INSTRUCTION);
+  });
+});
+
+describe("нарратив без чтения мыслей в запросе реплики", () => {
+  it("передаёт правило в системном сообщении, а ручное отключение убирает его", async () => {
+    const active = soloTurn(history(6), { session: baseSession({ mysteryMode: true }) });
+    const inactive = soloTurn(history(6), {
+      session: baseSession({ mysteryMode: true, hideNarrativeMeta: false }),
+    });
+
+    await callLLM(openaiConfig, active.system, active.turns, () => {});
+    await callLLM(openaiConfig, inactive.system, inactive.turns, () => {});
+
+    const [activeMessages, inactiveMessages] = bodies.map(openaiMessages);
+    expect(activeMessages[0].role).toBe("system");
+    expect(activeMessages[0].content).toContain(NARRATIVE_POV_INSTRUCTION);
+    expect(activeMessages[0].content).toContain('"innerThought":');
+    expect(activeMessages[0].content).not.toContain("Действия, мысли, жесты");
+    expect(activeMessages.at(-1)?.content).not.toContain(NARRATIVE_POV_INSTRUCTION);
+    expect(inactiveMessages[0].content).not.toContain(NARRATIVE_POV_INSTRUCTION);
+    expect(inactiveMessages[0].content).toContain("Действия, мысли, жесты");
+  });
+
+  it("действует в локальной групповой сцене с живой речью и заметками режиссёра", () => {
+    const session = baseSession({
+      isGroup: true,
+      characterIds: [aya.id, mira.id],
+      naturalSpeech: true,
+      directorNotes: "У Аи есть скрытая причина задержаться.",
+      hideNarrativeMeta: true,
+    });
+    const parts = buildPromptParts(aya, session, player, history(6), true, { others: [mira] });
+
+    expect(parts.system).toContain(NARRATIVE_POV_INSTRUCTION);
+    expect(parts.system).toContain("META-ПРОТОКОЛ ДЛЯ ЛОКАЛЬНОЙ МОДЕЛИ");
+    expect(parts.system).toContain("ЖИВАЯ СЦЕНА");
+    expect(parts.system).toContain("тактильным и кинематографичным");
+    expect(parts.turnContext).toContain("через поступки, детали обстановки и естественные реплики");
+  });
+});
 
 // ---------- solo ----------
 

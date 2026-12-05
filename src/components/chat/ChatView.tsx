@@ -39,10 +39,9 @@ import {
 } from "../../services/promptBuilder";
 import { fitHistoryToContext, getSliceForContext } from "../../services/contextWindow";
 import { buildNarratorSystemPrompt, sanitizeNarration } from "../../services/narratorPrompt";
-import {
-  canShowRelationshipToasts,
-  mysteryModePatch,
-} from "../../services/mysteryMode";
+import { rollFate } from "../../services/dice";
+import { canShowRelationshipToasts } from "../../services/mysteryMode";
+import { isNarrativeMetaHidden } from "../../services/narrativePov";
 import {
   buildAssistantLabeler,
   buildCharacterIndex,
@@ -85,6 +84,7 @@ import {
 import { splitLiveSceneReactions } from "../../services/liveSceneReactions";
 import {
   buildRoleplayTurnDirective,
+  isPlayerOocMessage,
   type RoleplayTurnMode,
 } from "../../services/turnDirectives";
 import {
@@ -103,6 +103,7 @@ import { ThoughtModal } from "./ThoughtModal";
 import { InputBar } from "./InputBar";
 import { MessageBubble } from "./MessageBubble";
 import { AvatarPreview } from "./AvatarPreview";
+import { FATE_REVEAL_MS } from "./FateBadge";
 import { NovelReader } from "./NovelReader";
 import { CharacterProfileModal } from "./CharacterProfileModal";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -455,6 +456,8 @@ export function ChatView({
   const [profileOpen, setProfileOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [novelMode, setNovelMode] = useState(false);
+  const novelModeRef = useRef(novelMode);
+  const [revealingFateId, setRevealingFateId] = useState<string | null>(null);
   const [thoughtMessage, setThoughtMessage] = useState<Message | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<Pick<Character, "name" | "avatarUrl"> | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -558,6 +561,7 @@ export function ChatView({
     setVisibleLimit(INITIAL_PAGE_SIZE);
     setShowScrollBottom(false);
     setAvatarPreview(null);
+    setRevealingFateId(null);
 
     lastToastMsgCount.current = 0;
     lastMsgIdRef.current = null;
@@ -566,6 +570,16 @@ export function ChatView({
     savedChatPositionRef.current = null;
     pendingReadingPositionRef.current = null;
   }, [sessionId]);
+
+  useLayoutEffect(() => {
+    novelModeRef.current = novelMode;
+  }, [novelMode]);
+
+  useEffect(() => {
+    if (!revealingFateId) return;
+    const timer = window.setTimeout(() => setRevealingFateId(null), FATE_REVEAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealingFateId]);
 
   // Где остановился фоновый экстрактор памяти: ветка помнит это между заходами,
   // иначе память дожималась бы заново при каждом открытии чата.
@@ -905,6 +919,36 @@ export function ChatView({
     setLiveStreamedText("");
   };
 
+  function trackReply(source: Message | undefined, signal: AbortSignal) {
+    const pendingFate = source?.sender === "user" && !source.fate?.revealed
+      ? source.fate
+      : undefined;
+    let revealWrite: Promise<unknown> | undefined;
+
+    const revealFate = (replyText: string) => {
+      if (revealWrite || !source || !pendingFate || signal.aborted) return revealWrite;
+      const visibleText = replyText.trimStart();
+      if (/^(?:<|\[🎲)/u.test(visibleText) || !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(visibleText)) return;
+
+      setRevealingFateId(source.id);
+      revealWrite = db.messages.update(source.id, {
+        fate: { roll: pendingFate.roll, revealed: true },
+      }).catch(() => {
+        setErrorMsg("Ответ получен, но результат броска не удалось сохранить.");
+      });
+      return revealWrite;
+    };
+
+    return {
+      revealFate,
+      onChunk: (chunk: string) => {
+        if (signal.aborted) return;
+        setLiveStreamedText(chunk);
+        if (!novelModeRef.current) void revealFate(chunk);
+      },
+    };
+  }
+
   const handleGetSuggestions = async (): Promise<string[]> => {
     if (!apiConfig || !character || !userProfile || !messages || !session) {
       return [];
@@ -1132,7 +1176,8 @@ export function ChatView({
     turnMode: RoleplayTurnMode = "normal",
     onlySpeakers?: Character[],
     targetName?: string,
-    patchSource: SceneSessionPatch["sourceKind"] = "user_turn"
+    patchSource: SceneSessionPatch["sourceKind"] = "user_turn",
+    replyTo?: Message
   ) {
     if (!apiConfig || !character || !session || !userProfile) return;
 
@@ -1240,7 +1285,8 @@ export function ChatView({
                   intention: speakerMemory.intention,
                 },
               }
-            : undefined
+            : undefined,
+          turnMode === "normal" && isPlayerOocMessage(sceneRecent.at(-1))
         );
         const systemPrompt = promptParts.system;
 
@@ -1279,13 +1325,16 @@ export function ChatView({
         setStreamingCharacterId(speaker.id);
         setLiveStreamedText("");
 
+        const source = replyTo ?? contextMessages[contextMessages.length - 1];
+        const reply = trackReply(
+          source?.fate && sceneRecent.some((item) => item.id === source.id) ? source : undefined,
+          controller.signal
+        );
         const parsed = await requestRoleplayReply(
           apiConfig,
           systemPrompt,
           turns,
-          (chunk) => {
-            setLiveStreamedText(chunk);
-          },
+          reply.onChunk,
           speakerStats,
           controller.signal
         );
@@ -1470,6 +1519,7 @@ export function ChatView({
         }
 
         await commitPatch(turnPatch, [assistantMessage, ...echoMessages]);
+        await reply.revealFate(parsed.text);
         await applyRevealedAliases(session.id, parsed.revealedAliases, session.secretJournal ?? []);
         appended += 1;
 
@@ -1596,7 +1646,17 @@ export function ChatView({
     const last = full[full.length - 1];
 
     if (last && last.sender === "user") {
-      await callModelAndAppend(full, "normal", undefined, undefined, "regenerate");
+      const targetId = last.targetCharacterId ?? last.addressedTo;
+      if (last.remoteKind) {
+        const remote = participants.find((item) => item.id === targetId);
+        if (remote) await handleRemoteReply(remote, full, last);
+        return;
+      }
+
+      const target = presentCharacters.find((item) => item.id === targetId);
+      await callModelAndAppend(
+        full, "normal", target ? [target] : undefined, target?.name, "regenerate", last
+      );
       return;
     }
 
@@ -1760,6 +1820,7 @@ export function ChatView({
           const prompt = buildOffscreenTickPrompt({
             characterName: member.name,
             userName: userProfile.name,
+            hideNarrativeMeta: isNarrativeMetaHidden(freshSession),
             absentReason: absentEntry.reason,
             privateNotes: memory.privateNotes,
             intentionText: memory.intention?.text,
@@ -1881,7 +1942,7 @@ export function ChatView({
    * игрока (ТЗ §6.3). Контекст ограничен самой веткой переписки: персонаж
    * физически не в сцене и не знает, что там сейчас происходит.
    */
-  async function handleRemoteReply(target: Character, full: Message[]) {
+  async function handleRemoteReply(target: Character, full: Message[], replyTo: Message) {
     if (!session || !character || !apiConfig || !userProfile || sending) return;
 
     setSending(true);
@@ -1928,6 +1989,8 @@ export function ChatView({
         extractedFacts: [],
         directorNotes: "",
       };
+      const visibleThread = characterView(thread);
+      const isOocTurn = isPlayerOocMessage(visibleThread.at(-1));
 
       const { system: basePrompt, turnContext } = buildPromptParts(
         target,
@@ -1944,23 +2007,30 @@ export function ChatView({
             privateNotes: speakerMemory.privateNotes,
             intention: speakerMemory.intention,
           },
-        }
+        },
+        isOocTurn
       );
 
-      const systemPrompt = `${basePrompt}\n\nТы отвечаешь на СМС/сообщение от ${userProfile.name}, находясь ФИЗИЧЕСКИ ВНЕ основной сцены — ты сейчас не там, где происходит основное действие. Отвечай только текстом сообщения, коротко и естественно, как в переписке, а не как в личной встрече. Ты не видишь и не знаешь, что происходит в основной сцене прямо сейчас, если это не было тебе сообщено в этой переписке.`;
+      const systemPrompt = isOocTurn
+        ? basePrompt
+        : `${basePrompt}\n\nТы отвечаешь на СМС/сообщение от ${userProfile.name}, находясь ФИЗИЧЕСКИ ВНЕ основной сцены — ты сейчас не там, где происходит основное действие. Отвечай только текстом сообщения, коротко и естественно, как в переписке, а не как в личной встрече. Ты не видишь и не знаешь, что происходит в основной сцене прямо сейчас, если это не было тебе сообщено в этой переписке.`;
 
-      const turns = messagesToTurns(characterView(thread));
+      const turns = messagesToTurns(visibleThread);
       const tail = composeTurnTail(turnContext);
       if (tail) {
         turns.push({ role: "user", content: tail });
       }
 
       setStreamingCharacterId(target.id);
+      const reply = trackReply(
+        replyTo.fate && visibleThread.some((item) => item.id === replyTo.id) ? replyTo : undefined,
+        controller.signal
+      );
       const parsed = await requestRoleplayReply(
         apiConfig,
         systemPrompt,
         turns,
-        (chunk) => setLiveStreamedText(chunk),
+        reply.onChunk,
         speakerStats,
         controller.signal
       );
@@ -2022,6 +2092,7 @@ export function ChatView({
         };
       }
       await commitPatch(remotePatch, [replyMessage]);
+      await reply.revealFate(parsed.text);
 
       if (isGroupScene) void runSceneUpkeep(null).catch(() => {});
     } catch (cause) {
@@ -2189,19 +2260,21 @@ export function ChatView({
     );
   }
 
-  async function handleSend(text: string) {
+  async function handleSend(text: string, withFate: boolean) {
     if (!session) return;
 
     const target = activeTarget;
     const targetIsRemote = target
       ? !presentCharacters.some((item) => item.id === target.id)
       : false;
+    const fate = withFate ? { roll: rollFate().roll, revealed: false } : undefined;
 
     const userMessage: Message = {
       id: newId(),
       sessionId: session.id,
       sender: "user",
       swipes: [text],
+      fate,
       currentSwipeIndex: 0,
       addressedTo: target?.id,
       targetCharacterId: target?.id,
@@ -2236,11 +2309,13 @@ export function ChatView({
     // Адресат — отсутствующий персонаж, вышедший на связь дистанционно:
     // отвечаем ему отдельной изолированной веткой переписки (ТЗ §6.3).
     if (target && targetIsRemote) {
-      await handleRemoteReply(target, full);
+      await handleRemoteReply(target, full, userMessage);
       return;
     }
 
-    await callModelAndAppend(full, "normal", target ? [target] : undefined, target?.name);
+    await callModelAndAppend(
+      full, "normal", target ? [target] : undefined, target?.name, "user_turn", userMessage
+    );
   }
 
   async function handleContinue() {
@@ -3108,6 +3183,7 @@ export function ChatView({
             character={character}
             userProfile={userProfile}
             resolveSpeakerName={speakerName}
+            revealingFateId={revealingFateId}
           />
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col-reverse gap-1 px-2.5 py-4 sm:px-6">
@@ -3166,6 +3242,7 @@ export function ChatView({
                     showName={startsSeries}
                     showAvatar={endsSeries}
                     onPreviewAvatar={setAvatarPreview}
+                    animateFate={message.id === revealingFateId}
                     message={message}
                     character={speakerFor(message)}
                     userProfile={userProfile}
@@ -3387,9 +3464,6 @@ export function ChatView({
           db.sessions.update(session.id, {
             showRelationshipToasts: enabled && !session.mysteryMode,
           })
-        }
-        onToggleMysteryMode={(enabled) =>
-          db.sessions.update(session.id, mysteryModePatch(enabled))
         }
         onTogglePacing={(enabled) =>
           db.sessions.update(session.id, { realisticPacing: enabled })

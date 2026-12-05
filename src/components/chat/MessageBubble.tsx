@@ -13,22 +13,18 @@ import {
   X,
   Copy,
   Eye,
-  Dices,
-  Sparkles,
-  AlertCircle,
-  XCircle,
-  CheckCircle2,
   MessageCircle,
   MoreHorizontal,
 } from "lucide-react";
 import { Avatar } from "../common/Avatar";
 import { renderRoleplayText } from "../../utils/textRenderer";
 import { splitSecretSpans, hasSecretSpans } from "../../services/secretChannel";
-import { parseFateTag, type FateOutcome } from "../../services/dice";
+import { parseFateTag } from "../../services/dice";
 import { formatMessageTime } from "../../utils/date";
 import type { Character, Message, UserProfile } from "../../types";
 import { cn } from "../../utils/cn";
 import { copyTextToClipboard } from "../../utils/clipboard";
+import { FateBadge } from "./FateBadge";
 
 interface Props {
   message: Message;
@@ -47,6 +43,7 @@ interface Props {
   /** Последняя реплика в серии: у неё аватар, у остальных пустое место. */
   showAvatar?: boolean;
   onPreviewAvatar?: (character: Character) => void;
+  animateFate?: boolean;
   onRetry?: () => void;
   onEdit: (text: string) => void;
   onDelete: () => void;
@@ -79,6 +76,7 @@ export function MessageBubble({
   showName = true,
   showAvatar = true,
   onPreviewAvatar,
+  animateFate,
   onRetry,
   onEdit,
   onDelete,
@@ -313,9 +311,9 @@ export function MessageBubble({
             </p>
           )}
 
-          {fateInfo && !editing && (
+          {(message.fate || fateInfo) && !editing && (
             <div className="mb-1.5">
-              <FateBadge outcome={fateInfo.outcome} label={fateInfo.label} />
+              <FateBadge fate={message.fate} legacy={fateInfo} animate={animateFate} />
             </div>
           )}
 
@@ -541,49 +539,6 @@ function MoreButton({ onClick, className }: { onClick: () => void; className: st
     >
       <MoreHorizontal size={17} aria-hidden="true" />
     </button>
-  );
-}
-
-function FateBadge({
-  outcome,
-  label,
-}: {
-  outcome: FateOutcome;
-  label: string;
-}) {
-  const configs = {
-    triumph: {
-      className: "border-success/30 bg-success/10 text-success",
-      icon: Sparkles,
-    },
-    success: {
-      className: "border-info/30 bg-info/10 text-info",
-      icon: CheckCircle2,
-    },
-    twist: {
-      className: "border-warning/30 bg-warning/10 text-warning",
-      icon: AlertCircle,
-    },
-    fail: {
-      className: "border-danger/30 bg-danger/10 text-danger",
-      icon: XCircle,
-    },
-  };
-
-  const config = configs[outcome] || configs.success;
-  const Icon = config.icon;
-
-  return (
-    <div
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold",
-        config.className
-      )}
-    >
-      <Dices size={13} className="shrink-0" aria-hidden="true" />
-      <span>{label}</span>
-      <Icon size={13} className="shrink-0" aria-hidden="true" />
-    </div>
   );
 }
 

@@ -1,5 +1,6 @@
 import type { ApiConfig, Message, ThinkingMode } from "../types";
 import { parseMetaBlock, type ParsedResponse } from "./metaParser";
+import { fateResultForRoll } from "./dice";
 
 export interface ChatTurn {
   role: "user" | "assistant";
@@ -215,7 +216,8 @@ export function buildGeminiThinkingConfig(modelName: string, mode: ThinkingMode 
  */
 export function messagesToTurns(
   messages: Message[],
-  labelAssistant?: (message: Message) => string | undefined
+  labelAssistant?: (message: Message) => string | undefined,
+  { hidePendingFate = false }: { hidePendingFate?: boolean } = {}
 ): ChatTurn[] {
   return messages
     .filter((m) => m.sender !== "system")
@@ -228,6 +230,14 @@ export function messagesToTurns(
         if (name) {
           return { role: "assistant" as const, content: `${name}: ${content}` };
         }
+      }
+
+      if (m.sender === "user" && m.fate) {
+        // Результат броска добавляется к запросу, отдельно от текста игрока.
+        const tag = hidePendingFate && !m.fate.revealed
+          ? "[🎲 Бросок скрыт]"
+          : fateResultForRoll(m.fate.roll).tag;
+        return { role: "user" as const, content: `${content} ${tag}` };
       }
 
       return {

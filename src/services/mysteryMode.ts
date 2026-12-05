@@ -1,22 +1,24 @@
 import type { ChatSession } from "../types";
 
-/**
- * Режим тайны — только слой отображения. Данные сессии и промпт модели не
- * меняются: мысли, факты, синопсис и личная память по-прежнему уходят в
- * запрос, скрывается только показ в интерфейсе.
- */
-
 export const MYSTERY_TOASTS_LOCKED_HINT =
   "Заблокировано режимом тайны. Выключите режим, чтобы менять.";
 
 /**
  * Патч сессии при переключении режима. Включение принудительно выключает
  * «Уведомления отношений»; при выходе из режима они остаются выключенными,
- * и пользователь включает их вручную.
+ * и пользователь включает их вручную. При новом включении режима тайны
+ * сбрасывается предыдущее ручное отключение фильтра мета-информации.
  */
-export function mysteryModePatch(enabled: boolean): Partial<ChatSession> {
+export function mysteryModePatch(
+  enabled: boolean,
+  session?: Pick<ChatSession, "hideNarrativeMeta">
+): Partial<ChatSession> {
   return enabled
-    ? { mysteryMode: true, showRelationshipToasts: false }
+    ? {
+        mysteryMode: true,
+        showRelationshipToasts: false,
+        ...(session?.hideNarrativeMeta === false ? { hideNarrativeMeta: undefined } : {}),
+      }
     : { mysteryMode: false };
 }
 

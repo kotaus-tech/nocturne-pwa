@@ -137,6 +137,8 @@ export interface Message {
   authoredBy?: "player" | "narrator";
   swipes: string[];
   currentSwipeIndex: number;
+  /** Бросок игрока, который раскрывается вместе с ответом на его реплику. */
+  fate?: { roll: number; revealed: boolean };
   innerThought?: string;
   statsSnapshot?: RelationshipStats;
   /**
@@ -367,9 +369,11 @@ export interface ChatSession {
   suspenseMode?: boolean;
   /**
    * Режим тайны: скрывает в интерфейсе мысли, внутренний мир, уведомления,
-   * синопсис, факты, дневник и личную память. Только UI: модель получает всё.
+   * синопсис, факты, дневник и личную память.
    */
   mysteryMode?: boolean;
+  /** Нарратив с точки восприятия игрока. Без ручного выбора следует за режимом тайны. */
+  hideNarrativeMeta?: boolean;
   /**
    * Тайный журнал: события, о которых персонажи не знают. Модель их помнит,
    * персонажи — нет. Запись удаляется, когда тайна раскрыта.

@@ -24,7 +24,6 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { rollFate } from "../../services/dice";
 import { insertSecretMarker } from "../../services/secretChannel";
 import { Avatar } from "../common/Avatar";
 import { Modal } from "../common/Modal";
@@ -51,7 +50,7 @@ interface Participant {
 }
 
 interface Props {
-  onSend: (text: string) => void;
+  onSend: (text: string, withFate: boolean) => void;
   onOpenDirector: () => void;
   onRequestSuggestions: () => Promise<string[]>;
   /** Продолжает текущую сцену отдельным сообщением без имитации реплики игрока. */
@@ -206,12 +205,7 @@ export function InputBar({
     if (ooc) {
       finalText = `[OOC: ${finalText}]`;
     }
-    if (fateRoll) {
-      const fate = rollFate();
-      finalText = `${finalText} ${fate.tag}`;
-    }
-
-    onSend(finalText);
+    onSend(finalText, fateRoll);
 
     setText("");
     setMention(null);

@@ -1,5 +1,6 @@
 import type { Character, ChatSession, Message, UserProfile } from "../types";
 import { activateLorebook } from "./lorebookEngine";
+import { isNarrativeMetaHidden, NARRATIVE_POV_INSTRUCTION } from "./narrativePov";
 import { journalPromptBlock } from "./secretChannel";
 
 /**
@@ -70,6 +71,8 @@ export function buildNarratorSystemPrompt(params: {
   if (lore.length > 0) {
     parts.push(`### МИР И ЗНАНИЯ СЦЕНЫ\n${lore.map((entry) => `- ${entry.content}`).join("\n")}`);
   }
+
+  if (isNarrativeMetaHidden(session)) parts.push(NARRATIVE_POV_INSTRUCTION);
 
   return parts.join("\n\n");
 }

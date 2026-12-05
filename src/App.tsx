@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   AlertTriangle,
@@ -142,8 +142,12 @@ export default function App() {
   const handleTriggerCreate = (kind: CreateKind = "menu") => {
     setFavoritesOnly(false);
     setTab("characters");
-    setCreateIntent((prev) => ({ kind, nonce: (prev?.nonce ?? 0) + 1 }));
+    setCreateIntent({ kind });
   };
+
+  const consumeCreateIntent = useCallback((intent: CreateIntent) => {
+    setCreateIntent((pending) => (pending === intent ? null : pending));
+  }, []);
 
   if (!ready) {
     return (
@@ -370,6 +374,7 @@ export default function App() {
                 onOpenSession={openSession}
                 favoritesOnly={favoritesOnly}
                 createIntent={createIntent}
+                onConsumeCreateIntent={consumeCreateIntent}
               />
             )}
 

@@ -10,6 +10,7 @@ import {
   canShowRelationshipToasts,
   mysteryModePatch,
 } from "../src/services/mysteryMode";
+import { isNarrativeMetaHidden } from "../src/services/narrativePov";
 import type { Character, Message, UserProfile } from "../src/types";
 
 const SECRET = "СЕКРЕТНАЯ_МЫСЛЬ_42";
@@ -36,6 +37,27 @@ describe("режим тайны: флаг и правила уведомлени
     expect(canShowRelationshipToasts({ mysteryMode: true, showRelationshipToasts: true })).toBe(false);
     expect(canShowRelationshipToasts({ mysteryMode: false, showRelationshipToasts: true })).toBe(true);
     expect(canShowRelationshipToasts({ mysteryMode: false, showRelationshipToasts: false })).toBe(false);
+  });
+});
+
+describe("отключение мета-информации и режим тайны", () => {
+  it("в старых чатах следует за режимом тайны, при импорте сохраняет ручной выбор", () => {
+    expect(isNarrativeMetaHidden(sanitizeSession({}))).toBe(false);
+    expect(isNarrativeMetaHidden(sanitizeSession({ mysteryMode: true }))).toBe(true);
+    expect(isNarrativeMetaHidden(sanitizeSession({ mysteryMode: true, hideNarrativeMeta: false }))).toBe(false);
+    expect(isNarrativeMetaHidden(sanitizeSession({ hideNarrativeMeta: true }))).toBe(true);
+  });
+
+  it("снова включается при новом включении режима тайны после ручного отключения", () => {
+    const overridden = { mysteryMode: true, hideNarrativeMeta: false };
+    const ordinary = { ...overridden, ...mysteryModePatch(false, overridden) };
+    expect(isNarrativeMetaHidden(ordinary)).toBe(false);
+    expect(isNarrativeMetaHidden({ ...ordinary, ...mysteryModePatch(true, ordinary) })).toBe(true);
+  });
+
+  it("явное включение сохраняется при выходе из режима тайны", () => {
+    const enabled = { mysteryMode: true, hideNarrativeMeta: true };
+    expect(isNarrativeMetaHidden({ ...enabled, ...mysteryModePatch(false, enabled) })).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type DragEvent, type ReactNode } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   Plus,
@@ -56,6 +56,7 @@ interface CharactersPageProps {
   favoritesOnly: boolean;
   /** Создание, запрошенное извне: лист способов, группа или импорт. */
   createIntent: CreateIntent | null;
+  onConsumeCreateIntent: (intent: CreateIntent) => void;
 }
 
 /** Пустая карточка: генератор заполняет только то, что придумал. */
@@ -97,6 +98,7 @@ export function CharactersPage({
   onOpenSession,
   favoritesOnly,
   createIntent,
+  onConsumeCreateIntent,
 }: CharactersPageProps) {
   const characters = useLiveQuery(
     () => db.characters.orderBy("createdAt").toArray(),
@@ -159,16 +161,14 @@ export function CharactersPage({
     setImportModalOpen(true);
   };
 
-  // Запрос с главной или из верхней панели. Сравниваем nonce, а не сам
-  // объект: страница монтируется заново, и старый запрос не должен сработать.
-  const handledIntentRef = useRef(createIntent?.nonce ?? 0);
+  // Запрос может прийти одновременно с открытием библиотеки.
   useEffect(() => {
-    if (!createIntent || createIntent.nonce === handledIntentRef.current) return;
-    handledIntentRef.current = createIntent.nonce;
+    if (!createIntent) return;
     if (createIntent.kind === "group") setGroupPickerOpen(true);
     else if (createIntent.kind === "import") openImport();
     else setCreateSheetOpen(true);
-  }, [createIntent]);
+    onConsumeCreateIntent(createIntent);
+  }, [createIntent, onConsumeCreateIntent]);
 
   const normalizedQuery = normalizeSearch(query);
   const loading = characters === undefined;

@@ -5,16 +5,13 @@ import type { ApiConfig, Character, SceneRelation } from "../types";
 /**
  * Выбор говорящего в групповой сцене.
  *
- * Авто-режим: спрашиваем модель — кто из присутствующих отвечает первым.
- * Это отдельный лёгкий запрос (короткий промпт, десятки токенов): он не
- * мешает основному ответу и позволяет герою, которого задела реплика,
- * вступить первым, а не отвечать всем по очереди.
- *
- * Если модель ответила невнятно — падаем в понятную эвристику: тот, кого
- * игрок назвал по имени, иначе — последний вариант (первый в сцене).
+ * При нескольких кандидатах модель выбирает говорящего перед основным
+ * запросом. Если она не успела или не назвала героя, выбор делаем локально.
  */
 
 const MAX_RELATIONS = 6;
+const ROUTING_MAX_TOKENS = 128;
+const ROUTING_TIMEOUT_MS = 5000;
 
 export interface SceneRoutingInput {
   /** Кто физически в сцене и может отвечать. */
@@ -119,14 +116,18 @@ export function parseRoutingAnswer(
   return findMentionedCharacter(answer, present);
 }
 
-/** Спрашивает модель, кто отвечает первым. Ошибки не критичны — вернём undefined. */
+/** Спрашивает модель, кто отвечает первым. */
 export async function requestSceneSpeaker(
   config: ApiConfig,
   input: SceneRoutingInput,
   signal?: AbortSignal
 ): Promise<Character | undefined> {
   const answer = await callBackgroundLLM(
-    config,
+    {
+      ...config,
+      maxTokens: Math.min(config.maxTokens ?? ROUTING_MAX_TOKENS, ROUTING_MAX_TOKENS),
+      thinkingMode: "OFF",
+    },
     buildRoutingPrompt(input),
     [{ role: "user", content: "[Кто отвечает первым?]" }],
     { signal }
@@ -136,24 +137,34 @@ export async function requestSceneSpeaker(
 }
 
 /**
- * Полный выбор говорящего: авто-роутер, а при сбое — упоминание в тексте,
- * затем оценка от противного (не тот, кто говорил только что).
+ * Ограничиваем общее время выбора, включая повторные запросы к провайдеру.
  */
 export async function chooseSpeaker(
   config: ApiConfig,
   input: SceneRoutingInput,
   signal?: AbortSignal
 ): Promise<Character> {
-  const mentioned = findMentionedCharacter(input.lastUserText, input.present);
-  const others = input.present.filter((item) => item.id !== input.lastSpeakerId);
-  const fallback = mentioned ?? others[0] ?? input.present[0];
+  signal?.throwIfAborted();
+  if (input.present.length === 1) return input.present[0];
+
+  const fallback =
+    findMentionedCharacter(input.lastUserText, input.present) ??
+    input.present.find((item) => item.id !== input.lastSpeakerId) ??
+    input.present[0];
+
+  const controller = new AbortController();
+  const abortRouting = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", abortRouting, { once: true });
+  const timeout = setTimeout(() => controller.abort(), ROUTING_TIMEOUT_MS);
 
   try {
-    const routed = await requestSceneSpeaker(config, input, signal);
-    if (routed) return routed;
+    const routed = await requestSceneSpeaker(config, input, controller.signal);
+    return routed ?? fallback;
   } catch {
-    // сбой роутера — не повод не ответить игроку
+    signal?.throwIfAborted();
+    return fallback;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abortRouting);
   }
-
-  return fallback;
 }

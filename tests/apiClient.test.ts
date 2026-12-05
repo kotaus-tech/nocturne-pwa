@@ -294,6 +294,36 @@ describe("запросы к Gemini", () => {
   });
 });
 
+describe("завершение SSE-ответа", () => {
+  it.each([
+    ["openai", { choices: [{ delta: { content: "Готово." } }] }],
+    ["gemini", { candidates: [{ content: { parts: [{ text: "Готово." }] } }] }],
+  ] as const)("%s возвращает текст по [DONE], пока соединение открыто", async (mode, payload) => {
+    const cancel = vi.fn();
+    const encoder = new TextEncoder();
+    responder = () => new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\ndata: [DO`));
+          controller.enqueue(encoder.encode("NE]\n\n"));
+        },
+        cancel,
+      }),
+      { headers: { "content-type": "text/event-stream" } }
+    );
+
+    const reply = await requestRoleplayReply(
+      { ...geminiConfig, mode, baseUrl: "https://provider.example/v1", streamEnabled: true },
+      "system",
+      [{ role: "user", content: "привет" }],
+      () => {}
+    );
+
+    expect(reply.text).toBe("Готово.");
+    expect(cancel).toHaveBeenCalledOnce();
+  }, 1000);
+});
+
 describe("проверка соединения", () => {
   const ruConfig: ApiConfig = {
     mode: "openai",

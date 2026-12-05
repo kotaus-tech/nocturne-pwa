@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   db,
   sanitizeAbsentReasons,
@@ -12,7 +12,7 @@ import {
   nextSpeaker,
   resolvePresence,
 } from "../src/services/groupScene";
-import { buildRoutingPrompt, parseRoutingAnswer } from "../src/services/groupRouter";
+import { buildRoutingPrompt, chooseSpeaker, parseRoutingAnswer } from "../src/services/groupRouter";
 import { buildPromptParts } from "../src/services/promptBuilder";
 import {
   matchLeftCharacters,
@@ -31,7 +31,7 @@ import {
 } from "../src/services/characterGenerator";
 import { createGroupSession, createSession } from "../src/utils/sessionActions";
 import { DEFAULT_STATS } from "../src/types";
-import type { Character } from "../src/types";
+import type { ApiConfig, Character } from "../src/types";
 
 /** Полный промпт хода для проверок содержимого: префикс + динамический хвост. */
 const buildSystemPrompt = (...args: Parameters<typeof buildPromptParts>): string => {
@@ -169,6 +169,75 @@ describe("групповая сцена: присутствие", () => {
     });
     expect(relations[0].id).toBeTruthy();
     expect(relations[1].to).toBeUndefined();
+  });
+});
+
+describe("групповая сцена: время выбора говорящего", () => {
+  const config: ApiConfig = {
+    mode: "openai",
+    baseUrl: "https://provider.example/v1",
+    apiKey: "test-key",
+    model: "test-model",
+    temperature: 0.8,
+    contextWindow: 20,
+    maxTokens: 4096,
+  };
+  const input = {
+    present: cast,
+    userName: player.name,
+    lastUserText: "Кай, ты слышал?",
+    lastSpeakerId: cast[0].id,
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("единственный присутствующий герой отвечает без запроса на выбор", async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(chooseSpeaker(config, { ...input, present: [cast[0]] })).resolves.toBe(cast[0]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("учитывает быстрый выбор модели и ограничивает токены служебного запроса", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ choices: [{ message: { content: "[Отвечает: Рин]" } }] })
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(chooseSpeaker({ ...config, streamEnabled: false }, input)).resolves.toBe(cast[1]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).max_tokens).toBe(128);
+  });
+
+  it("даёт всем попыткам выбора суммарно пять секунд и прерывает зависший запрос", async () => {
+    vi.useFakeTimers();
+    let activeSignal: AbortSignal | undefined;
+    const fetch = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        activeSignal = init?.signal ?? undefined;
+        activeSignal?.addEventListener("abort", () => reject(activeSignal?.reason), { once: true });
+      })
+    );
+    fetch.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      return new Response(null, { status: 503 });
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const chosen = vi.fn();
+    const pending = chooseSpeaker(config, input).then(chosen);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(chosen).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(activeSignal?.aborted).toBe(true);
+    expect(chosen).toHaveBeenCalledWith(cast[2]);
+    await pending;
   });
 });
 

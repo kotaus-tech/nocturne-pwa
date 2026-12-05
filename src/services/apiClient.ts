@@ -1004,7 +1004,7 @@ async function callOpenAICompatibleStream(
   let providerErrorText = "";
   let buffer = "";
 
-  while (true) {
+  readStream: while (true) {
     const { done, value } = await reader.read();
     if (done) break;
 
@@ -1017,7 +1017,11 @@ async function callOpenAICompatibleStream(
       if (!line || line.startsWith(":")) continue;
       if (line.startsWith("data:")) {
         const dataStr = line.slice(5).trim();
-        if (dataStr === "[DONE]") break;
+        if (dataStr === "[DONE]") {
+          // Провайдер может оставить HTTP-соединение открытым после ответа.
+          void reader.cancel().catch(() => {});
+          break readStream;
+        }
         try {
           const parsed = JSON.parse(dataStr);
 
@@ -1145,7 +1149,7 @@ async function callGeminiStream(
   let fullOutput = "";
   let buffer = "";
 
-  while (true) {
+  readStream: while (true) {
     const { done, value } = await reader.read();
     if (done) break;
 
@@ -1160,7 +1164,10 @@ async function callGeminiStream(
       if (line.startsWith("data:")) {
         line = line.slice(5).trim();
       }
-      if (line === "[DONE]") break;
+      if (line === "[DONE]") {
+        void reader.cancel().catch(() => {});
+        break readStream;
+      }
 
       if (line.startsWith("[")) line = line.slice(1).trim();
       if (line.endsWith("]")) line = line.slice(0, -1).trim();

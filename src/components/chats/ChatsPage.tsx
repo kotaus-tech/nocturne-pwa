@@ -1,12 +1,11 @@
-import { useCallback, useState, useMemo, type DragEvent } from "react";
+import { useState, useMemo, type DragEvent } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { Reorder, useDragControls } from "framer-motion";
 import { MessagesSquare, Search, Upload, X } from "lucide-react";
-import { db, updatePinnedSessionsOrder } from "../../db";
+import { db } from "../../db";
 import { SessionRow } from "./SessionRow";
-import { PinnedChatDragHandle } from "./PinnedChatDragHandle";
+import { PinnedChatsList } from "./PinnedChatsList";
 import { ChatImportModal } from "./ChatImportModal";
-import type { Character, ChatSession } from "../../types";
+import type { ChatSession } from "../../types";
 import { cn } from "../../utils/cn";
 
 interface ChatsPageProps {
@@ -30,42 +29,6 @@ const FILTERS: { value: ChatFilter; label: string }[] = [
 ];
 
 const isGroupSession = (session: ChatSession) => (session.characterIds?.length ?? 0) > 0;
-
-/** Компонент для плавной перестановки закрепленного чата */
-function ReorderablePinnedItem({
-  session,
-  character,
-  secondCharacter,
-  active,
-  onOpen,
-}: {
-  session: ChatSession;
-  character?: Character;
-  secondCharacter?: Character;
-  active: boolean;
-  onOpen: () => void;
-}) {
-  const dragControls = useDragControls();
-  const startDrag = useCallback((event: PointerEvent) => dragControls.start(event), [dragControls]);
-
-  return (
-    <Reorder.Item
-      value={session}
-      dragListener={false}
-      dragControls={dragControls}
-      className="relative select-none"
-    >
-      <SessionRow
-        session={session}
-        character={character}
-        secondCharacter={secondCharacter}
-        active={active}
-        onOpen={onOpen}
-        reorderHandle={<PinnedChatDragHandle startDrag={startDrag} />}
-      />
-    </Reorder.Item>
-  );
-}
 
 export function ChatsPage({
   onOpenSession,
@@ -124,11 +87,7 @@ export function ChatsPage({
   }, [visibleSessions]);
 
   // Перетаскивать закреплённые можно, только когда виден весь их список.
-  const canReorderPinned = !query.trim() && (filter === "all" || filter === "pinned");
-
-  const handleReorderPinned = (newOrder: ChatSession[]) => {
-    void updatePinnedSessionsOrder(newOrder.map((s) => s.id));
-  };
+  const canReorderPinned = pinnedSessions.length > 1 && !query.trim() && (filter === "all" || filter === "pinned");
 
   const handleDragOver = (e: DragEvent) => {
     e.preventDefault();
@@ -282,16 +241,10 @@ export function ChatsPage({
             <div>
               {pinnedSessions.length > 0 &&
                 (canReorderPinned ? (
-                  <Reorder.Group
-                    axis="y"
-                    values={pinnedSessions}
-                    onReorder={handleReorderPinned}
-                    aria-label="Закреплённые чаты"
-                  >
-                    {pinnedSessions.map((session) => (
-                      <ReorderablePinnedItem key={session.id} {...rowProps(session)} />
-                    ))}
-                  </Reorder.Group>
+                  <PinnedChatsList
+                    sessions={pinnedSessions}
+                    renderRow={(session, handle) => <SessionRow {...rowProps(session)} reorderHandle={handle} />}
+                  />
                 ) : (
                   <ul aria-label="Закреплённые чаты">
                     {pinnedSessions.map((session) => (

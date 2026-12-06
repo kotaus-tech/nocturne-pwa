@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { db } from "../src/db";
-import { buildBlindScenarioPreview, importStoryV2, type StoryImportProgress } from "../src/services/storyImportV2";
+import { buildBlindScenarioPreview, importStoryV2, resolveParticipantRef, type StoryImportProgress } from "../src/services/storyImportV2";
+import { TextDnaError } from "../src/services/textDna";
 import { requestV2JsonDetailed } from "../src/services/v2/provider";
 import { DEFAULT_STATS, type ApiConfig } from "../src/types";
 import { saveAndStartScenario } from "../src/utils/scenarioActions";
@@ -58,14 +59,42 @@ function answer(value: unknown): Response {
 }
 
 function mockPasses(...results: unknown[]) {
-  const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => answer(results.shift()));
+  const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => {
+    const result = results.shift();
+    return result instanceof Response ? result : answer(result);
+  });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await Promise.all([db.scenarios.clear(), db.characters.clear(), db.sessions.clear(), db.messages.clear()]);
+});
+
+describe("ссылки на участников сценария", () => {
+  const cast = [
+    { key: "alice", name: "Алиса", aliases: ["Рыжая", "Незнакомка"] },
+    { key: "a", name: "Борис", aliases: ["ALICE", "Алиса", "Незнакомка"] },
+  ];
+
+  it("сопоставляет ключи, имена и уникальные алиасы по приоритету", () => {
+    expect(resolveParticipantRef(" ALICE ", cast)).toBe("alice");
+    expect(resolveParticipantRef(" аЛиСа ", cast)).toBe("alice");
+    expect(resolveParticipantRef("РЫЖАЯ", cast)).toBe("alice");
+    expect(resolveParticipantRef("Незнакомка", cast)).toBeUndefined();
+    expect(resolveParticipantRef("Незнакомец", cast)).toBeUndefined();
+  });
+
+  it("понимает зарезервированные обозначения игрока и группы", () => {
+    for (const ref of ["player", "USER", " Игрок ", "гг", "протагонист", "protagonist", "{{user}}"]) {
+      expect(resolveParticipantRef(ref, cast)).toBe("player");
+    }
+    for (const ref of ["all", "group", "все", "Группа", " вся группа "]) {
+      expect(resolveParticipantRef(ref, cast)).toBe("group");
+    }
+  });
 });
 
 describe("глубокий импорт сценария", () => {
@@ -176,24 +205,169 @@ describe("глубокий импорт сценария", () => {
     expect(coverage.warnings).toContain("Убран фрагмент с возможным чужим секретом · личная карточка");
   });
 
-  it("останавливается на неизвестном ключе и оставляет IndexedDB пустой", async () => {
-    const invalid = graph();
-    invalid.knowledgeFacts[0].holderIds = ["unknown"];
-    mockPasses(outline(), worldLore(), profile("lida"), profile("asya"), invalid);
-    await expect(importStoryV2(config, SOURCE)).rejects.toThrow("вне состава");
+  it("нормализует грязный граф, профили, правила и лор и позволяет запустить сценарий", async () => {
+    const alternate = "— Всё готово. Поднимайтесь на борт.";
+    const description = "Алиса работает на побережье. ".repeat(12);
+    const fetchMock = mockPasses({
+      ...outline(), tags: "побережье, детектив", rules: { toneAndSpeech: "Короткие фразы, без крика." },
+      cast: [{ key: "alice", name: "Алиса", aliases: "Лиса" }, { key: "a", name: "Борис" }],
+    }, {
+      worldLorebook: [
+        { keys: [], title: "Порт", content: "Порт открывается утром." }, { keys: [], content: "Без имени." }, { keys: ["маяк"] },
+      ],
+    }, {
+      ...profile(" АЛИСА "), aliases: "Аля; Рыжая", publicSummary: " ", tagline: "", description, tags: "дежурная",
+      firstMessage: "", alternateGreetings: alternate,
+      initialStats: { trust: "120", closeness: " 27.5 ", tension: -5, conflict: "неизвестно" },
+      lorebook: [{ keys: [], content: "На столе лежит её компас." }, null, { keys: ["чай"] }],
+    }, {
+      key: "A", tagline: "Дежурный порта.", description: "Держится прямо.", initialStats: null,
+    }, {
+      relations: [
+        { fromKey: "alice", toKey: "player", text: "Связь с игроком." },
+        { fromKey: "Игрок", toKey: "a", text: "Связь от игрока." },
+        { fromKey: "a", toKey: "Незнакомец", text: "Связь с NPC." },
+        { fromKey: "a", toKey: "a", text: "Связь с собой." },
+        { fromKey: "Алиса", toKey: " Борис ", text: "Держит дистанцию.", visibility: "private_to_from" },
+        { fromKey: "Аля", toKey: "вся группа", text: "Слушает команду.", visibility: "public" },
+        { fromKey: "a", toKey: "", text: "Присматривает за командой.", visibility: "mutual" },
+        { fromKey: "alice", toKey: false, text: "Битая ссылка вместо группы." },
+        { fromKey: "a", toKey: "alice", text: null },
+      ],
+      knowledgeFacts: [
+        { id: "F1", category: "secret", holderIds: [" Алиса ", "Игрок", "Незнакомец"], hiddenFromIds: ["Борис"], truth: SECRET },
+        { id: "F1", category: "shared_secret", holderIds: ["все", "группа", "Лиса"], hiddenFromIds: "Игрок", truth: "На причале закрыт склад." },
+        { category: "hidden_truth", holderIds: [], hiddenFromIds: ["все"], truth: "Груз спрятан под пирсом." },
+        { id: "F2", category: "secret", holderIds: ["Рыжая"], hiddenFromIds: [], truth: "Ключ оставлен дома." },
+        { id: "F6", category: "world_fact", holderIds: ["Незнакомец"], hiddenFromIds: [], truth: "В порту есть тайный тоннель." },
+        { id: "F8", category: "secret" },
+      ],
+      worldThreads: [
+        { id: "T1", kind: "mystery", truth: WORLD_TRUTH, surfaceClues: ["Радио шипит.", "Дверь скрипит.", " ", null, { id: "C1", text: "В окне горит свет.", triggerKeys: "окно" }] },
+        { id: "T1", kind: "ambient", truth: "Туман вызван течением.", surfaceClues: [{ id: "C1", text: "Над водой туман." }] },
+      ],
+    });
+    const { scenario, coverage } = await importStoryV2(config, `${SOURCE}\n${alternate}`);
+    expect(scenario.tags).toEqual(["побережье", "детектив"]);
+    expect(scenario.bible.rules.toneAndSpeech).toEqual(["Короткие фразы, без крика."]);
+    expect(scenario.bible.worldLorebook).toEqual([expect.objectContaining({ keys: ["Порт"], content: "Порт открывается утром." })]);
+    expect(scenario.cast[0].character).toMatchObject({
+      publicSummary: description.slice(0, 160).trimEnd(), tags: ["дежурная"], alternateGreetings: [alternate],
+      initialStats: { ...DEFAULT_STATS, trust: 100, closeness: 27.5, tension: 0 },
+      lorebook: [expect.objectContaining({ keys: ["Алиса"], content: "На столе лежит её компас." })],
+    });
+    expect(scenario.cast[1].character).toMatchObject({ publicSummary: "Дежурный порта.", initialStats: DEFAULT_STATS });
+    expect(scenario.relations).toEqual([
+      { fromKey: "alice", toKey: "a", text: "Держит дистанцию.", visibility: "private_to_from" },
+      { fromKey: "alice", toKey: undefined, text: "Слушает команду.", visibility: "mutual" },
+      { fromKey: "a", toKey: undefined, text: "Присматривает за командой.", visibility: "mutual" },
+    ]);
+    expect(scenario.bible.knowledgeFacts).toMatchObject([
+      { id: "F1", category: "hidden_truth", holderIds: ["alice", "player"], hiddenFromIds: ["a"] },
+      { id: "F3", category: "shared_secret", holderIds: ["alice", "a"], hiddenFromIds: ["player"] },
+      { id: "F4", category: "hidden_truth", holderIds: [], hiddenFromIds: ["alice", "a"] },
+      { id: "F2", category: "personal_secret", holderIds: ["alice"], hiddenFromIds: [] },
+      { id: "F6", category: "hidden_truth", holderIds: [], hiddenFromIds: [] },
+    ]);
+    expect(scenario.bible.worldThreads).toMatchObject([
+      { id: "T1", kind: "independent_plotline", surfaceClues: [
+        { id: "C2", text: "Радио шипит." }, { id: "C3", text: "Дверь скрипит." }, { id: "C1", text: "В окне горит свет.", triggerKeys: ["окно"] },
+      ] },
+      { id: "T2", kind: "ambient", surfaceClues: [{ id: "C4", text: "Над водой туман." }] },
+    ]);
+    expect(coverage.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining("relations[0].toKey"), expect.stringContaining("relations[1].fromKey"),
+      expect.stringContaining("relations[2].toKey"), expect.stringContaining("relations[3].toKey"),
+      expect.stringContaining("relations[5].visibility"), expect.stringContaining("relations[7].toKey"),
+      expect.stringContaining("knowledgeFacts[0].holderIds"), expect.stringContaining("knowledgeFacts[1].id"),
+      expect.stringContaining("knowledgeFacts[5].truth"), expect.stringContaining("worldThreads[0].surfaceClues[2]"),
+      expect.stringContaining("worldLorebook[1].keys"), expect.stringContaining("worldLorebook[2].content"),
+    ]));
+    expect(coverage.warnings.join("\n")).not.toContain("Незнакомец");
+    expect(JSON.stringify(buildBlindScenarioPreview(scenario))).not.toContain(SECRET);
+    const body = JSON.parse(String(fetchMock.mock.calls[4][1]?.body));
+    expect(body.messages[1].content).toContain('Допустимые key состава: ["alice","a"]');
+    expect(body.messages[1].content).toContain("Не включай в relations связи с игроком (player)");
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(await db.scenarios.count()).toBe(0);
-    expect(await db.sessions.count()).toBe(0);
+    const session = await saveAndStartScenario(scenario, true);
+    expect(session.relations?.[1]).toMatchObject({ from: session.characterId, to: undefined });
+    expect(session.scenarioBible?.knowledgeFacts[0].holderIds).toEqual([session.characterId, "player"]);
+  });
+
+  it("не подставляет чужой профиль и проверяет запасное публичное описание до обрезки", async () => {
+    const description = `${"Ася ждёт. ".repeat(16)}${SECRET}`;
+    mockPasses(outline(), worldLore(), { ...profile("Ася"), description: WORLD_TRUTH }, {
+      ...profile("asya"), tagline: "", publicSummary: "", description,
+    }, graph());
+    const { scenario, coverage } = await importStoryV2(config, SOURCE);
+    expect(scenario.cast[0].character.description).toBe("");
+    expect(scenario.cast[1].character.publicSummary).toBe("Участник этой истории.");
+    expect(coverage.warnings).toContain("cast[0].character.key: профиль не удалось привязать к запрошенному участнику, оставлена пустая карточка.");
+  });
+
+  it("восстанавливает ключ одиночного персонажа и сохраняет старый режим одиночной сцены", async () => {
+    mockPasses({ ...outline(), cast: { name: "Лида" } }, worldLore(), profile("Лида"), {});
+    const { scenario, coverage } = await importStoryV2(config, SOURCE);
+    expect(scenario.mode).toBe("single");
+    expect(scenario.cast[0]).toMatchObject({ key: "npc_1", character: { name: "Лида" } });
+    expect(coverage.warnings).toContain("cast[0].key: назначен уникальный ключ участника.");
+  });
+
+  it.each([
+    { patch: { cast: [null, {}] }, field: "cast", received: 0 },
+    { patch: { cast: Array.from({ length: 5 }, (_, i) => ({ key: `npc_${i}`, name: `Участник ${i}` })) }, field: "cast", received: 5 },
+    { patch: { world: { compass: " ", visiblePremise: "" } }, field: "world", received: "object: no usable world fields" },
+  ])("отклоняет непригодный $field с безопасной диагностикой ($received)", async ({ patch, field, received }) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = mockPasses({ ...outline(), ...patch });
+    await expect(importStoryV2(config, SOURCE)).rejects.toMatchObject({
+      name: "TextDnaError", kind: "schema", diagnostics: { field, received, stage: "Мир и правила" },
+    });
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({ field, received });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await db.scenarios.count()).toBe(0);
+  });
+
+  const invalidJson = () => Response.json({
+    choices: [{ finish_reason: "stop", message: { content: `{"title":${JSON.stringify(SECRET)},}` } }],
+  });
+
+  it("повторяет только шаг с невалидным JSON и продолжает после корректного ответа", async () => {
+    const fetchMock = mockPasses(outline(), worldLore(), profile("lida"), profile("asya"), invalidJson(), graph());
+    expect((await importStoryV2(config, SOURCE)).scenario.bible.knowledgeFacts).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    const retry = JSON.parse(String(fetchMock.mock.calls[5][1]?.body));
+    expect(retry.messages[1].content).toContain("Предыдущий ответ не разобрался");
+    expect(retry.messages[1].content.endsWith(SOURCE)).toBe(true);
+  });
+
+  it("завершает импорт после одного повтора без вывода сырого JSON в ошибку и лог", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = mockPasses(invalidJson(), invalidJson());
+    const result = importStoryV2(config, SOURCE);
+    await expect(result).rejects.toBeInstanceOf(TextDnaError);
+    await expect(result).rejects.toMatchObject({
+      message: "Мир и правила. Модель не вернула полный JSON после повтора.",
+      diagnostics: { field: "response", received: "invalid_json", attempt: 2 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(SECRET);
   });
 
   it("показывает фактический расход токенов в ошибке этапа, не продолжая импорт", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const fetchMock = vi.fn(async () => Response.json({
       choices: [{ finish_reason: "length", message: { content: '{"title":' } }],
       usage: { completion_tokens: 16384, completion_tokens_details: { reasoning_tokens: 15200 } },
     }));
     vi.stubGlobal("fetch", fetchMock);
     await expect(importStoryV2(config, SOURCE)).rejects.toMatchObject({
-      name: "V2OutputLimitError",
+      name: "TextDnaOutputLimitError",
       message: "Мир и правила. Ответ достиг лимита вывода модели (length, запрошено maxTokens=16384, completion_tokens=16384, reasoning_tokens=15200).",
+      diagnostics: { field: "response", received: "output_limit", attempt: 1, usage: { outputTokens: 16384, reasoningTokens: 15200 } },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

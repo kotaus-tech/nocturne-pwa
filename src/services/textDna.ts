@@ -187,6 +187,8 @@ export interface TextDnaDiagnostics {
   kind: TextDnaFailureKind;
   finishReason?: string;
   usage?: V2ResponseMetadata["usage"];
+  requestedMaxTokens?: number;
+  effectiveMaxTokens?: number;
   outputChars?: number;
   issueCount?: number;
 }
@@ -782,6 +784,7 @@ function diagnosticsFromMetadata(
     kind,
     ...(metadata?.finishReason ? { finishReason: metadata.finishReason } : {}),
     ...(metadata?.usage ? { usage: metadata.usage } : {}),
+    ...(metadata ? { requestedMaxTokens: metadata.requestedMaxTokens, effectiveMaxTokens: metadata.effectiveMaxTokens } : {}),
     ...(metadata?.rawTextLength !== undefined ? { outputChars: metadata.rawTextLength } : {}),
     ...(issueCount !== undefined ? { issueCount } : {}),
   };
@@ -865,6 +868,7 @@ async function requestStructured<T>(
         systemPrompt: attempt === 1 ? DIRECT_EXTRACTION_RULES : "Исправь только структуру предыдущего ответа. Верни один JSON-объект по заданной схеме.",
         temperature: 0.2,
         signal,
+        disableReasoning: true,
       });
       previous = response.rawText;
       const checked = validate(response.value);
@@ -908,7 +912,7 @@ async function requestStructured<T>(
         const diagnostics = diagnosticsFromMetadata(label, attempt, "output_limit", cause.metadata);
         logDiagnostics(diagnostics);
         throw new TextDnaOutputLimitError(
-          formatFailureMessage(label, "output_limit"),
+          `Прямой импорт на этапе «${label}». ${cause.message} Текст остался в окне, ничего не сохранено.`,
           diagnostics
         );
       }

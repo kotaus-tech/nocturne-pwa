@@ -148,18 +148,22 @@ export function isNativeDeepSeekEndpoint(config: ApiConfig): boolean {
 }
 
 /**
- * polza.ai: поле `reasoning` устроено иначе (effort), а `{enabled: false}` там
- * не принимается и приводит к 400 с нулевыми токенами — то есть к запросу,
- * который вообще не доходит до модели. Уже сохранённые настройки менять не
- * нужно: просто не отправляем это поле такому провайдеру.
+ * polza.ai: `reasoning.enabled: false` может быть отклонён с HTTP 400.
+ * Для отключения в V2 используем параметр `reasoning.effort`.
  */
 function isPolzaEndpoint(config: ApiConfig): boolean {
   return sanitizeBaseUrl(config.baseUrl).toLowerCase().includes("polza");
 }
 
-/** Можно ли просить провайдера не тратить бюджет на размышления. */
+/** Поддерживает ли шлюз отключение мышления через `reasoning.enabled`. */
 function canToggleReasoningOff(config: ApiConfig): boolean {
   return !isNativeDeepSeekEndpoint(config) && !isPolzaEndpoint(config);
+}
+
+export function buildOpenAiReasoningOff(config: ApiConfig) {
+  if (canToggleReasoningOff(config)) return { reasoning: { enabled: false } };
+  if (isPolzaEndpoint(config)) return { reasoning: { effort: "none" } };
+  return { thinking: { type: "disabled" } };
 }
 
 export function isDeepSeekEndpoint(config: ApiConfig): boolean {

@@ -160,6 +160,7 @@ describe("Text DNA: direct full-source architecture", () => {
     const serializedRequest = JSON.stringify(firstBody);
     expect(serializedRequest.match(/UNIQUE_SOURCE_MARKER/g)).toHaveLength(1);
     expect(firstBody.max_tokens).toBe(8_192);
+    expect(firstBody.reasoning).toEqual({ enabled: false });
   });
 
   it("отправляет компактную схему без coverage/evidence/index и строит coverage на клиенте", async () => {
@@ -243,10 +244,18 @@ describe("Text DNA: direct full-source architecture", () => {
   });
 
   it("отличает output limit и не пытается признать обрезанный JSON успешным", async () => {
-    const fetchMock = mockFetchWithQueue([["{\"mode\":\"single\"", { finishReason: "length" }]]);
+    const fetchMock = mockFetchWithQueue([["{\"mode\":\"single\"", {
+      finishReason: "length", usage: { completion_tokens: 8192, reasoning_tokens: 7600 },
+    }]]);
 
     await expect(extractTextDna(apiConfig, "OUTPUT_LIMIT_SOURCE", "single")).rejects.toMatchObject({
       kind: "output_limit",
+      message: expect.stringContaining("maxTokens=8192, completion_tokens=8192, reasoning_tokens=7600"),
+      diagnostics: {
+        requestedMaxTokens: 8192,
+        effectiveMaxTokens: 8192,
+        usage: { outputTokens: 8192, reasoningTokens: 7600 },
+      },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

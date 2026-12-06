@@ -1,7 +1,7 @@
 import { sanitizeScenarioTemplate } from "../db";
 import type { ApiConfig, ScenarioTemplate } from "../types";
 import { newId } from "../utils/id";
-import { requestV2JsonDetailed, V2JsonError } from "./v2/provider";
+import { requestV2JsonDetailed, V2OutputLimitError } from "./v2/provider";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -35,8 +35,8 @@ interface ImportOptions {
   onProgress?: (progress: StoryImportProgress) => void;
 }
 
-const OUTPUT_TOKENS = 8192;
-const OPENING_LABEL = /^(?:опенинг|пролог|вступительная сцена|стартовая сцена|первая сцена|первое сообщение(?: (?:бота|персонажа|ассистента))?|стартовое сообщение|сцена\s*0|opening(?: scene)?|first message|prologue)(?=$|[\s:.()—–-])/iu;
+const OUTPUT_TOKENS = 16384;
+const OPENING_LABEL = /^(?:опенинг|пролог|вступительная сцена|стартовая сцена|первая сцена|первое (?:игровое )?сообщение(?: (?:бота|персонажа|ассистента))?|стартовое сообщение|сцена\s*0|opening(?: scene)?|first message|prologue)(?=$|[\s:.()—–-])/iu;
 const PLAIN_SECTION = /^(?:мир|сеттинг|завязка|сюжет|персонажи|герои|лор|лорбук|тайны|секреты(?: персонажей)?|скрытый слой|скрытая архитектура|только для автора|правила(?: сценария)?|world|setting|characters|lore|secrets|rules)(?:\s*\([^)]*\))?$/iu;
 const FACT_CATEGORIES = ["world_fact", "backstory", "personal_secret", "shared_secret", "hidden_truth", "player_blindspot", "false_lead"];
 const THREAD_KINDS = ["external_threat", "independent_plotline", "false_lead", "ambient"];
@@ -64,7 +64,7 @@ function extractSections(source: string): SourceSection[] {
     const title = heading?.[2] ?? plain;
     if (!title) continue;
 
-    const label = title.split(":", 1)[0].replace(/^\d+[.)]\s*/, "").replace(/\*\*/g, "");
+    const label = title.split(":", 1)[0].replace(/\*\*/g, "").replace(/^\d+[.)]\s*/, "");
     const openingLabel = label.match(OPENING_LABEL)?.[0];
     const openingHeading = openingLabel &&
       (heading || /^(?:\s*\([^)]*\)|\s*[—–-].*)?\s*$/.test(label.slice(openingLabel.length)));
@@ -92,7 +92,7 @@ function extractSections(source: string): SourceSection[] {
 }
 
 function trimBlankLines(text: string): string {
-  return text.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
+  return text.replace(/^(?:[ \t]*(?:\r\n|\n|\r))+|(?:(?:\r\n|\n|\r)[ \t]*)+$/g, "");
 }
 
 function verbatim(source: string, value: string): string | undefined {
@@ -104,17 +104,20 @@ function verbatim(source: string, value: string): string | undefined {
   return source.includes(windows) ? windows : undefined;
 }
 
-function resolveOpening(source: string, sections: SourceSection[], suggested: string): string {
+function extractExplicitOpenings(source: string, sections: SourceSection[]): string[] {
   const explicit = sections
-    .filter(({ title }) => OPENING_LABEL.test(title.replace(/^\d+[.)]\s*/, "")))
+    .filter(({ title }) => OPENING_LABEL.test(title.replace(/\*\*/g, "").replace(/^\d+[.)]\s*/, "")))
     .map((section) => ({ ...section, body: trimBlankLines(source.slice(section.bodyStart, section.end)) }))
     .filter(({ body }) => body.trim());
-  const innermost = explicit.filter((section) =>
-    !explicit.some((other) => other.start > section.start && other.start < section.end));
-  if (innermost.length === 1) return innermost[0].body;
-  if (innermost.length > 1) {
-    const matching = innermost.filter(({ body }) => verbatim(body, suggested));
-    if (matching.length === 1) return matching[0].body;
+  return explicit.filter((section) =>
+    !explicit.some((other) => other.start > section.start && other.start < section.end)
+  ).map(({ body }) => body);
+}
+
+function resolveOpening(source: string, explicitOpenings: string[], suggested: string): string {
+  if (explicitOpenings.length > 1) {
+    const matching = explicitOpenings.filter((body) => verbatim(body, suggested));
+    if (matching.length === 1) return matching[0];
     throw new Error("В исходнике несколько блоков первого сообщения. Уточните заголовок основного опенинга.");
   }
   if (!suggested.trim()) return "";
@@ -319,10 +322,11 @@ function auditPublicFields(scenario: ScenarioTemplate): string[] {
 const SKELETON_SCHEMA = `{
   "title":"", "safeSummary":"", "tagline":"", "genre":"", "tags":[],
   "world":{"compass":"","visiblePremise":"","playerStartingState":"","weatherAndAtmosphere":"","locationNames":[]},
-  "worldLorebook":[${LORE_SCHEMA}],
   "rules":{"toneAndSpeech":[],"pacingAndReveal":[],"safetyAndRealism":[],"romanceRules":[],"nonLinearityRules":[],"overrideDefaultPacing":true},
   "cast":[{"key":"npc_1","name":""}], "opening":""
 }`;
+
+const WORLD_LORE_SCHEMA = '{"worldLorebook":[{"keys":["имена, ключи и основы слов из источника"],"content":"2–4 предложения с публичными фактами","isActive":true}]}';
 
 const PROFILE_SCHEMA = `{
   "key":"npc_1", "publicSummary":"", "tagline":"", "description":"", "personality":"", "scenario":"", "systemPrompt":"",
@@ -345,11 +349,13 @@ export async function importStoryV2(apiConfig: ApiConfig, source: string, option
   const { signal, onProgress, filename } = options;
   const progress = (step: number, label: string) => {
     signal?.throwIfAborted();
-    onProgress?.({ step, totalSteps: 5, label });
+    onProgress?.({ step, totalSteps: 6, label });
   };
   if (!source.trim()) throw new Error("Добавьте исходный текст сценария.");
   progress(0, "Подготовка исходника");
   const sections = extractSections(source);
+  const explicitOpenings = extractExplicitOpenings(source, sections);
+  const sourceOpening = explicitOpenings.length === 1 ? explicitOpenings[0] : undefined;
   const hash = await sourceHash(source);
 
   const request = async (label: string, task: string, schema: string, temperature: number) => {
@@ -357,39 +363,54 @@ export async function importStoryV2(apiConfig: ApiConfig, source: string, option
       const { value } = await requestV2JsonDetailed(apiConfig, [{
         role: "user",
         content: `${task}\n\nJSON:\n${schema}\n\nИСХОДНЫЙ МАТЕРИАЛ\n${source}`,
-      }], OUTPUT_TOKENS, { systemPrompt: EXTRACTOR_SYSTEM, temperature, signal });
+      }], OUTPUT_TOKENS, { systemPrompt: EXTRACTOR_SYSTEM, temperature, signal, disableReasoning: true });
       signal?.throwIfAborted();
       return object(value, label);
     } catch (error) {
       signal?.throwIfAborted();
-      const detail = error instanceof V2JsonError && error.kind === "output_limit"
-        ? "Ответ достиг лимита вывода модели."
-        : "Модель или API не вернули полный JSON. Проверьте доступность API и размер контекста модели.";
-      throw new Error(`${label}. ${detail}`);
+      if (error instanceof V2OutputLimitError) {
+        throw new V2OutputLimitError(`${label}. ${error.message}`, error.metadata);
+      }
+      throw new Error(`${label}. Модель или API не вернули полный JSON. Проверьте доступность API и размер контекста модели.`);
     }
   };
 
-  progress(1, "Мир, правила и опенинг");
-  const skeleton = await request("Мир и правила", `Извлеки только публичный слой: завязку, мир, атмосферу, правила и безопасное описание. Дай по полной записи мирового лорбука для каждой локации и эпизодического NPC. В cast верни от 1 до 4 основных ботов с устойчивыми уникальными ключами (player зарезервирован). Не склеивай и не отбрасывай участников, если их больше четырёх. opening — дословная основная стартовая сцена из исходника, включая переносы и Markdown. Если её нет, верни пустую строку. Скрытые причины и секреты запрещены в любом публичном поле.`, SKELETON_SCHEMA, 0.15);
+  progress(1, "Мир, правила и состав");
+  const openingInstruction = sourceOpening !== undefined
+    ? 'Поле "opening" верни пустой строкой "" — опенинг уже извлечён напрямую из файла'
+    : "opening — дословная основная стартовая сцена из исходника, включая переносы и Markdown. Если её нет, верни пустую строку";
+  const skeleton = await request("Мир и правила", [
+    "Извлеки публичную завязку, атмосферу и правила. Дай безопасное описание в 2–3 предложениях, ориентир по миру в 3–5 строках. Формулируй каждое правило коротко, сохраняя авторские ограничения. Для локаций верни только названия.",
+    "В cast верни от 1 до 4 основных ботов с устойчивыми уникальными ключами (player зарезервирован). Не склеивай и не отбрасывай участников, если их больше четырёх.",
+    `${openingInstruction}.`,
+    "Скрытые причины и секреты запрещены в любом публичном поле.",
+  ].join("\n"), SKELETON_SCHEMA, 0.15);
   const title = text(skeleton.title, "title").trim();
   const safeSummary = text(skeleton.safeSummary, "safeSummary", true);
   const world = object(skeleton.world, "world");
   const rules = object(skeleton.rules, "rules");
   text(world.compass, "world.compass", true);
   text(world.visiblePremise, "world.visiblePremise", true);
-  strings(world.locationNames, "world.locationNames");
+  const locationNames = strings(world.locationNames, "world.locationNames");
   for (const field of ["toneAndSpeech", "pacingAndReveal", "safetyAndRealism"]) strings(rules[field], `rules.${field}`);
-  const worldLorebook = validateLore(skeleton.worldLorebook, "worldLorebook");
-  const opening = resolveOpening(source, sections, text(skeleton.opening, "opening", true));
+  const opening = sourceOpening ?? resolveOpening(source, explicitOpenings, text(skeleton.opening, "opening", true));
   const roster = list(skeleton.cast, "cast").map((value) => {
     const member = object(value, "cast");
     return { key: text(member.key, "cast.key").trim(), name: text(member.name, "cast.name").trim() };
   });
   validateCast(roster);
 
+  progress(2, "Мировой лорбук");
+  const lore = await request("Мировой лорбук", [
+    `Извлеки публичные сведения о локациях ${JSON.stringify(locationNames)}, эпизодических NPC и значимых объектах мира. Основной состав уже выделен: ${JSON.stringify(roster)}.`,
+    "Для каждой локации, эпизодического NPC и значимого объекта с публичными фактами дай отдельную запись из 2–4 плотных предложений. Укажи ключи из исходника. Сохрани значимые детали, не повторяй завязку и правила.",
+    "Исключи секреты, личные сведения персонажей и скрытые причины событий. Если публичных сведений для лорбука нет, верни пустой список.",
+  ].join("\n"), WORLD_LORE_SCHEMA, 0.15);
+  const worldLorebook = validateLore(lore.worldLorebook, "worldLorebook");
+
   const cast = [];
   for (const [index, member] of roster.entries()) {
-    progress(2, `Профиль персонажа ${index + 1} из ${roster.length}`);
+    progress(3, `Профиль персонажа ${index + 1} из ${roster.length}`);
     const profile = await request("Профиль персонажа", `Извлеки подробную карточку только для ${JSON.stringify(member)} из состава ${JSON.stringify(roster)}. Сохрани голос, личные границы, привычки, личную версию событий и лор. publicSummary и tagline описывают только внешний фасад. Во всех полях исключи чужие секреты, объективную скрытую правду, которой этот персонаж не знает, и условия чужого раскрытия. Первое сообщение и альтернативы копируй дословно. Если их нет, верни пустое значение. Не пересказывай общее мировое описание в карточке.`, PROFILE_SCHEMA, 0.2);
     if (profile.key !== member.key) throw new Error("Модель вернула профиль другого участника.");
     const greetings = strings(profile.alternateGreetings, "alternateGreetings");
@@ -410,7 +431,7 @@ export async function importStoryV2(apiConfig: ApiConfig, source: string, option
     });
   }
 
-  progress(3, "Знания, отношения и линии мира");
+  progress(4, "Знания, отношения и линии мира");
   const graph = await request("Граф знаний", `Состав фиксирован: ${JSON.stringify(roster)}. Не изменяй ключи. Выдели все скрытые факты и личные секреты отдельно. holderIds — кто изначально знает точную правду, hiddenFromIds — кто даже не должен видеть наблюдаемый намёк. Только ключи состава и player. Если правду не знает никто, holderIds пуст. Допустимые категории: ${FACT_CATEGORIES.join(", ")}. Закрытое отношение — private_to_from, общая опора — mutual. У линий мира раздели правду и наблюдаемые проявления, во внешней детали не объясняй скрытую причину. Виды: ${THREAD_KINDS.join(", ")}. Используй уникальные ID фактов, линий и деталей. Если данных нет, верни пустой список.`, GRAPH_SCHEMA, 0.15);
   const knowledgeFacts = list(graph.knowledgeFacts, "knowledgeFacts").map((value) => {
     const fact = object(value, "knowledgeFacts");
@@ -443,7 +464,7 @@ export async function importStoryV2(apiConfig: ApiConfig, source: string, option
     return thread;
   });
 
-  progress(4, "Локальная проверка и покрытие");
+  progress(5, "Локальная проверка и покрытие");
   const now = Date.now();
   const scenario = sanitizeScenarioTemplate({
     id: newId(), title, safeSummary, tagline: skeleton.tagline, genre: skeleton.genre, tags: skeleton.tags,

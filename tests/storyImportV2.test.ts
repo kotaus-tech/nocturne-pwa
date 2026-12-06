@@ -15,17 +15,20 @@ const SECRET = "Лида сама подменила ключ от сейфа.";
 const WORLD_TRUTH = "Радиопередатчик прячут под полом обсерватории.";
 const OPENING = "    *Волна забрызгивает перила.*  \r\n— Мы здесь одни?\r\n\r\n**Лида** молчит.";
 const SOURCE = [
-  "# Стеклянный мыс", "", "## Опенинг", "", OPENING, "", "## Персонажи", "",
+  "# Стеклянный мыс", "", "## ПЕРВОЕ ИГРОВОЕ СООБЩЕНИЕ", "", OPENING, "", "## Персонажи", "",
   "Лида и Ася дежурят в обсерватории.", "", "## Только для автора", "", SECRET, WORLD_TRUTH, "",
 ].join("\r\n");
 
 const outline = () => ({
   title: "Стеклянный мыс", safeSummary: "Ночная смена в обсерватории.", genre: "детектив", tags: ["побережье"],
   world: { compass: "Мыс на берегу.", visiblePremise: "Ночью отключился свет.", locationNames: ["Обсерватория"] },
-  worldLorebook: [{ keys: ["обсерватори"], content: "В обсерватории узкие окна." }],
   rules: { toneAndSpeech: ["Короткие фразы"], pacingAndReveal: [], safetyAndRealism: [], overrideDefaultPacing: true },
   cast: [{ key: "lida", name: "Лида" }, { key: "asya", name: "Ася" }],
-  opening: "Сжатый пересказ опенинга от модели.",
+  opening: "",
+});
+
+const worldLore = () => ({
+  worldLorebook: [{ keys: ["обсерватори"], content: "В обсерватории узкие окна. Окна выходят к морю." }],
 });
 
 const profile = (key: string) => ({
@@ -66,8 +69,8 @@ afterEach(async () => {
 });
 
 describe("глубокий импорт сценария", () => {
-  it("читает .md целиком, отправляет четыре прохода и запускает опенинг с реальными ID", async () => {
-    const fetchMock = mockPasses(outline(), profile("lida"), profile("asya"), graph());
+  it("читает .md целиком, берёт опенинг из файла и извлекает мировой лорбук отдельным проходом", async () => {
+    const fetchMock = mockPasses(outline(), worldLore(), profile("lida"), profile("asya"), graph());
     const file = new File([SOURCE], "Стеклянный мыс.md", { type: "text/markdown" });
     const progress: StoryImportProgress[] = [];
     const imported = await importStoryV2(config, await readTextDnaFile(file), {
@@ -76,21 +79,31 @@ describe("глубокий импорт сценария", () => {
     expect(imported.scenario.rawSource).toMatchObject({ filename: file.name, text: SOURCE });
     expect(imported.scenario.rawSource?.sourceHash).toMatch(/^[a-f0-9]{64}$/);
     expect(imported.scenario.opening).toBe(OPENING);
-    expect(imported.sections.map(({ title }) => title)).toContain("Опенинг");
+    expect(imported.sections.map(({ title }) => title)).toContain("ПЕРВОЕ ИГРОВОЕ СООБЩЕНИЕ");
     expect(imported.coverage).toMatchObject({
       castNames: ["Лида", "Ася"], locationsCount: 1, worldLoreCount: 1, rulesCount: 1,
       knowledgeFactsCount: 1, worldThreadsCount: 1,
     });
     expect(imported.scenario.bible.worldLorebook[0].keys).toEqual(["обсерватори"]);
+    expect(imported.scenario.bible.worldLorebook[0].content).toBe(worldLore().worldLorebook[0].content);
     expect(imported.scenario.cast[0].character.initialStats.trust).toBe(33);
-    expect(progress.map(({ step }) => step)).toEqual([0, 1, 2, 2, 3, 4]);
-    expect(progress.every(({ totalSteps }) => totalSteps === 5)).toBe(true);
+    expect(progress.map(({ step }) => step)).toEqual([0, 1, 2, 3, 3, 4, 5]);
+    expect(progress[2].label).toBe("Мировой лорбук");
+    expect(progress.every(({ totalSteps }) => totalSteps === 6)).toBe(true);
     const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
-    expect(bodies.map(({ temperature }) => temperature)).toEqual([0.15, 0.2, 0.2, 0.15]);
-    expect(bodies.every(({ max_tokens, messages }) =>
-      max_tokens === 8192 && messages[0].role === "system" && messages[1].content.endsWith(SOURCE))).toBe(true);
-    expect(bodies[1].messages[1].content).toContain('только для {"key":"lida","name":"Лида"}');
-    expect(bodies[2].messages[1].content).toContain('только для {"key":"asya","name":"Ася"}');
+    expect(bodies.map(({ temperature }) => temperature)).toEqual([0.15, 0.15, 0.2, 0.2, 0.15]);
+    for (const body of bodies) {
+      expect(body).toMatchObject({ max_tokens: 16384, reasoning: { enabled: false } });
+      expect(body.messages[0].role).toBe("system");
+      expect(body.messages[1].content.endsWith(SOURCE)).toBe(true);
+    }
+    const [skeletonPrompt, lorePrompt] = bodies.map(({ messages }) => messages[1].content);
+    expect(skeletonPrompt).toContain('Поле "opening" верни пустой строкой "" — опенинг уже извлечён напрямую из файла');
+    expect(skeletonPrompt).not.toContain('"worldLorebook"');
+    expect(lorePrompt).toContain('"worldLorebook"');
+    expect(lorePrompt).toContain("2–4 плотных предложений");
+    expect(bodies[2].messages[1].content).toContain('только для {"key":"lida","name":"Лида"}');
+    expect(bodies[3].messages[1].content).toContain('только для {"key":"asya","name":"Ася"}');
     expect(await db.scenarios.count()).toBe(0);
     expect(await db.characters.count()).toBe(0);
 
@@ -106,12 +119,13 @@ describe("глубокий импорт сценария", () => {
     const [opening] = await db.messages.where("sessionId").equals(session.id).toArray();
     expect(opening).toMatchObject({ swipes: [OPENING], presentCharacterIds: [session.characterId, asyaId] });
     expect(await db.scenarios.get(imported.scenario.id)).toMatchObject({ rawSource: { text: SOURCE } });
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it("очищает публичные поля и отдаёт слепому превью только разрешённые данные", async () => {
     mockPasses(
       { ...outline(), safeSummary: SECRET, tags: [WORLD_TRUTH], world: { ...outline().world, visiblePremise: SECRET } },
+      worldLore(),
       { ...profile("lida"), publicSummary: SECRET },
       profile("asya"),
       graph(),
@@ -134,16 +148,24 @@ describe("глубокий импорт сценария", () => {
   it("сохраняет Markdown-ограждения, CRLF и содержимое явного опенинга", async () => {
     const fence = "`".repeat(3);
     const opening = [fence + "md", "# Надпись внутри блока", "  Точный текст", fence].join("\r\n");
-    const source = ["# Опенинг", "", opening, "", "# Мир"].join("\r\n");
-    mockPasses({ ...outline(), opening }, profile("lida"), profile("asya"), graph());
+    const source = ["# **ПЕРВОЕ ИГРОВОЕ СООБЩЕНИЕ**", "", opening, "", "# Мир"].join("\r\n");
+    mockPasses({ ...outline(), opening: "Пересказ от модели." }, worldLore(), profile("lida"), profile("asya"), graph());
     expect((await importStoryV2(config, source)).scenario.opening).toBe(opening);
+  });
+
+  it("просит модель указать точный опенинг, если в исходнике нет явного заголовка", async () => {
+    const source = `Сценарий начинается ночью.\n\n${OPENING}`;
+    const fetchMock = mockPasses({ ...outline(), opening: OPENING }, worldLore(), profile("lida"), profile("asya"), graph());
+    expect((await importStoryV2(config, source)).scenario.opening).toBe(OPENING);
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.messages[1].content).toContain("opening — дословная основная стартовая сцена из исходника");
   });
 
   it("заканчивает опенинг .txt перед заголовком тайного раздела и убирает дословный чужой секрет из профиля", async () => {
     const opening = " *Стучит в дверь.*\n— Кто здесь?";
     const source = `ПЕРВОЕ СООБЩЕНИЕ\n\n${opening}\n\nСЕКРЕТЫ\n${SECRET}`;
     const retained = "Отвечает спокойно и коротко.";
-    mockPasses(outline(), { ...profile("lida"), personality: SECRET }, {
+    mockPasses(outline(), worldLore(), { ...profile("lida"), personality: SECRET }, {
       ...profile("asya"), personality: `${retained}\n\n${SECRET}`,
     }, graph());
     const { scenario, coverage } = await importStoryV2(config, source);
@@ -157,10 +179,23 @@ describe("глубокий импорт сценария", () => {
   it("останавливается на неизвестном ключе и оставляет IndexedDB пустой", async () => {
     const invalid = graph();
     invalid.knowledgeFacts[0].holderIds = ["unknown"];
-    mockPasses(outline(), profile("lida"), profile("asya"), invalid);
+    mockPasses(outline(), worldLore(), profile("lida"), profile("asya"), invalid);
     await expect(importStoryV2(config, SOURCE)).rejects.toThrow("вне состава");
     expect(await db.scenarios.count()).toBe(0);
     expect(await db.sessions.count()).toBe(0);
+  });
+
+  it("показывает фактический расход токенов в ошибке этапа, не продолжая импорт", async () => {
+    const fetchMock = vi.fn(async () => Response.json({
+      choices: [{ finish_reason: "length", message: { content: '{"title":' } }],
+      usage: { completion_tokens: 16384, completion_tokens_details: { reasoning_tokens: 15200 } },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(importStoryV2(config, SOURCE)).rejects.toMatchObject({
+      name: "V2OutputLimitError",
+      message: "Мир и правила. Ответ достиг лимита вывода модели (length, запрошено maxTokens=16384, completion_tokens=16384, reasoning_tokens=15200).",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("не отправляет следующие проходы и не сохраняет данные при отмене HTTP-запроса", async () => {

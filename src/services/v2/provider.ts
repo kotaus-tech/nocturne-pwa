@@ -13,6 +13,8 @@
 
 import type { ApiConfig } from "../../types";
 import {
+  buildGeminiThinkingConfig,
+  buildOpenAiReasoningOff,
   fetchFromProvider,
   formatApiError,
   readJsonResponse,
@@ -30,6 +32,7 @@ export type V2JsonErrorKind =
 export interface V2UsageMetadata {
   inputTokens?: number;
   outputTokens?: number;
+  reasoningTokens?: number;
   totalTokens?: number;
 }
 
@@ -38,6 +41,8 @@ export interface V2ResponseMetadata {
   provider: "gemini" | "openai-compatible";
   finishReason?: string;
   usage?: V2UsageMetadata;
+  requestedMaxTokens: number;
+  effectiveMaxTokens: number;
   rawTextLength: number;
   /** JSON-блок не закрылся в полученном тексте. */
   incompleteJson?: boolean;
@@ -98,6 +103,7 @@ export interface V2JsonOptions {
   systemPrompt?: string;
   temperature?: number;
   signal?: AbortSignal;
+  disableReasoning?: boolean;
 }
 
 /**
@@ -172,6 +178,11 @@ function usageMetadata(data: any): V2UsageMetadata | undefined {
     raw.output_tokens ??
     raw.outputTokenCount ??
     raw.eval_count;
+  const reasoningTokens =
+    raw.completion_tokens_details?.reasoning_tokens ??
+    raw.output_tokens_details?.reasoning_tokens ??
+    raw.reasoning_tokens ??
+    raw.thoughtsTokenCount;
   const totalTokens =
     raw.total_tokens ??
     raw.totalTokenCount ??
@@ -186,6 +197,9 @@ function usageMetadata(data: any): V2UsageMetadata | undefined {
   if (typeof outputTokens === "number" && Number.isFinite(outputTokens)) {
     result.outputTokens = outputTokens;
   }
+  if (typeof reasoningTokens === "number" && Number.isFinite(reasoningTokens)) {
+    result.reasoningTokens = reasoningTokens;
+  }
   if (typeof totalTokens === "number" && Number.isFinite(totalTokens)) {
     result.totalTokens = totalTokens;
   }
@@ -196,7 +210,9 @@ function usageMetadata(data: any): V2UsageMetadata | undefined {
 function responseMetadata(
   data: any,
   rawText: string,
-  provider: V2ResponseMetadata["provider"]
+  provider: V2ResponseMetadata["provider"],
+  requestedMaxTokens: number,
+  effectiveMaxTokens: number
 ): V2ResponseMetadata {
   const choice = data?.choices?.[0];
   const candidate = data?.candidates?.[0];
@@ -222,6 +238,8 @@ function responseMetadata(
       ? { finishReason: finishReason.trim() }
       : {}),
     usage: usageMetadata(data),
+    requestedMaxTokens,
+    effectiveMaxTokens,
     rawTextLength: rawText.length,
   };
 }
@@ -315,8 +333,13 @@ function parseV2JsonStrict(
   // Проверяем finish_reason до попытки угадать структуру: при MAX_TOKENS
   // даже случайно разобравшийся префикс нельзя считать полным ответом.
   if (isOutputLimitReason(metadata.finishReason)) {
+    const { usage, requestedMaxTokens, effectiveMaxTokens } = metadata;
+    const tokens = [`запрошено maxTokens=${requestedMaxTokens}`];
+    if (effectiveMaxTokens !== requestedMaxTokens) tokens.push(`после повтора maxTokens=${effectiveMaxTokens}`);
+    if (usage?.outputTokens !== undefined) tokens.push(`completion_tokens=${usage.outputTokens}`);
+    if (usage?.reasoningTokens !== undefined) tokens.push(`reasoning_tokens=${usage.reasoningTokens}`);
     throw new V2OutputLimitError(
-      `Генерация остановлена провайдером по лимиту вывода (${metadata.finishReason}).`,
+      `Ответ достиг лимита вывода модели (${metadata.finishReason}, ${tokens.join(", ")}).`,
       metadata
     );
   }
@@ -349,69 +372,106 @@ function parseV2JsonStrict(
 interface RawV2Response {
   rawText: string;
   metadata: V2ResponseMetadata;
-  data: any;
+}
+
+const FALLBACK_MAX_TOKENS = 8192;
+
+/** Один повтор, когда API отклоняет параметры до начала генерации. */
+async function fetchWithOptionFallback(
+  send: (maxTokens: number, includeReasoningConfig: boolean) => Promise<Response>,
+  apiConfig: ApiConfig,
+  maxTokens: number,
+  includeReasoningConfig: boolean,
+  signal?: AbortSignal
+) {
+  let response = await send(maxTokens, includeReasoningConfig);
+  let effectiveMaxTokens = maxTokens;
+  if (!response.ok) {
+    let error = await response.text().catch(() => "");
+    if (response.status === 400 || response.status === 422) {
+      const lowerLimit = maxTokens > FALLBACK_MAX_TOKENS &&
+        /\bmax[_\s-]*(?:(?:output|completion)[_\s-]*)?tokens\b|\boutput[_\s-]*token[_\s-]*limit\b/i.test(error);
+      const omitReasoning = includeReasoningConfig &&
+        /\breasoning(?:_effort)?\b|\bthinking(?:[_\s-]*(?:config|budget|level))?\b/i.test(error);
+      if (lowerLimit || omitReasoning) {
+        signal?.throwIfAborted();
+        effectiveMaxTokens = lowerLimit ? FALLBACK_MAX_TOKENS : maxTokens;
+        response = await send(effectiveMaxTokens, includeReasoningConfig && !omitReasoning);
+        if (!response.ok) error = await response.text().catch(() => "");
+      }
+    }
+    if (!response.ok) {
+      throw new Error(formatApiError(null, response.status, error, apiConfig.baseUrl, apiConfig.model));
+    }
+  }
+  return { response, effectiveMaxTokens };
+}
+
+async function readV2Response(
+  response: Response,
+  provider: V2ResponseMetadata["provider"],
+  requestedMaxTokens: number,
+  effectiveMaxTokens: number
+): Promise<RawV2Response> {
+  const data = await readJsonResponse(response);
+  const rawText = extractModelText(data);
+  const metadata = responseMetadata(data, rawText, provider, requestedMaxTokens, effectiveMaxTokens);
+  if (!isOutputLimitReason(metadata.finishReason) && !isNormalFinishReason(metadata.finishReason)) {
+    throw new V2ProviderError(
+      `Провайдер остановил генерацию с кодом ${metadata.finishReason}.`,
+      metadata
+    );
+  }
+  const providerError = providerErrorMessage(data);
+  if (providerError) throw new V2ProviderError(providerError, metadata);
+  return { rawText, metadata };
 }
 
 async function requestV2Raw(
   apiConfig: ApiConfig,
   turns: V2Turn[],
   maxTokens: number,
-  { systemPrompt, temperature = 0.9, signal }: V2JsonOptions = {}
+  { systemPrompt, temperature = 0.9, signal, disableReasoning }: V2JsonOptions = {}
 ): Promise<RawV2Response> {
   signal?.throwIfAborted();
 
   if (apiConfig.mode === "gemini") {
     const model = apiConfig.model || "gemini-2.0-flash";
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiConfig.apiKey}`;
+    const thinkingConfig = disableReasoning ? buildGeminiThinkingConfig(model, "OFF") : undefined;
 
     const contents = turns.map((turn) => ({
       role: turn.role === "assistant" ? "model" : "user",
       parts: [{ text: turn.content }],
     }));
 
-    const res = await fetchFromProvider(
-      url,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal,
-        body: JSON.stringify({
-          ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
-          contents,
-          generationConfig: {
-            temperature,
-            maxOutputTokens: maxTokens,
-            responseMimeType: "application/json",
-          },
-        }),
-      },
+    const { response, effectiveMaxTokens } = await fetchWithOptionFallback(
+      (limit, includeThinkingConfig) => fetchFromProvider(
+        url,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal,
+          body: JSON.stringify({
+            ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+            contents,
+            generationConfig: {
+              temperature,
+              maxOutputTokens: limit,
+              responseMimeType: "application/json",
+              ...(includeThinkingConfig ? { thinkingConfig } : {}),
+            },
+          }),
+        },
+        apiConfig,
+        { useProxy: false }
+      ),
       apiConfig,
-      { useProxy: false }
+      maxTokens,
+      thinkingConfig !== undefined,
+      signal
     );
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(
-        formatApiError(null, res.status, errText, apiConfig.baseUrl, apiConfig.model)
-      );
-    }
-
-    const data = await readJsonResponse(res);
-    const rawText = extractModelText(data);
-    const metadata = responseMetadata(data, rawText, "gemini");
-    if (
-      metadata.finishReason &&
-      !isOutputLimitReason(metadata.finishReason) &&
-      !isNormalFinishReason(metadata.finishReason)
-    ) {
-      throw new V2ProviderError(
-        `Провайдер остановил генерацию с кодом ${metadata.finishReason}.`,
-        metadata
-      );
-    }
-    const providerError = providerErrorMessage(data);
-    if (providerError) throw new V2ProviderError(providerError, metadata);
-    return { rawText, metadata, data };
+    return readV2Response(response, "gemini", maxTokens, effectiveMaxTokens);
   }
 
   // OpenAI-совместимые и Ollama.
@@ -428,65 +488,43 @@ async function requestV2Raw(
   }));
   if (systemPrompt) messages.unshift({ role: "system", content: systemPrompt });
 
-  const bodyPayload: Record<string, any> = {
+  const bodyPayload = {
     model: apiConfig.model || (isOllama ? "llama3.1" : "openai/gpt-4o-mini"),
     messages,
     temperature,
     stream: false,
   };
 
-  if (isOllama) {
-    bodyPayload.think = false;
-    bodyPayload.format = "json";
-    bodyPayload.options = {
-      temperature,
-      num_ctx: apiConfig.localNumCtx ?? 16_384,
-      num_predict: maxTokens,
+  const reasoningConfig = disableReasoning && !isOllama ? buildOpenAiReasoningOff(apiConfig) : undefined;
+  const { response, effectiveMaxTokens } = await fetchWithOptionFallback(async (limit, includeReasoning) => {
+    const requestOptions = {
+      method: "POST",
+      headers,
+      signal,
+      body: JSON.stringify({
+        ...bodyPayload,
+        ...(isOllama ? {
+          think: false,
+          format: "json",
+          options: { temperature, num_ctx: apiConfig.localNumCtx ?? 16_384, num_predict: limit },
+        } : {
+          max_tokens: limit,
+          response_format: { type: "json_object" },
+          ...(includeReasoning ? reasoningConfig : {}),
+        }),
+      }),
     };
-  } else {
-    bodyPayload.max_tokens = maxTokens;
-    bodyPayload.response_format = { type: "json_object" };
-  }
 
-  const requestOptions = {
-    method: "POST",
-    headers,
-    signal,
-    body: JSON.stringify(bodyPayload),
-  };
-
-  let res = await fetchFromProvider(primaryUrl, requestOptions, apiConfig);
-
-  // Тот же 404-фолбэк, что у V1 (Ollama /api/chat ↔ /v1/chat/completions).
-  if (!res.ok && res.status === 404 && fallbackUrl) {
-    signal?.throwIfAborted();
-    const fallbackRes = await fetchFromProvider(fallbackUrl, requestOptions, apiConfig);
-    if (fallbackRes.ok) res = fallbackRes;
-  }
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(
-      formatApiError(null, res.status, errText, apiConfig.baseUrl, apiConfig.model)
-    );
-  }
-
-  const data = await readJsonResponse(res);
-  const rawText = extractModelText(data);
-  const metadata = responseMetadata(data, rawText, "openai-compatible");
-  if (
-    metadata.finishReason &&
-    !isOutputLimitReason(metadata.finishReason) &&
-    !isNormalFinishReason(metadata.finishReason)
-  ) {
-    throw new V2ProviderError(
-      `Провайдер остановил генерацию с кодом ${metadata.finishReason}.`,
-      metadata
-    );
-  }
-  const providerError = providerErrorMessage(data);
-  if (providerError) throw new V2ProviderError(providerError, metadata);
-  return { rawText, metadata, data };
+    const primaryResponse = await fetchFromProvider(primaryUrl, requestOptions, apiConfig);
+    // Ollama /api/chat → /v1/chat/completions.
+    if (primaryResponse.status === 404 && fallbackUrl) {
+      signal?.throwIfAborted();
+      const fallbackResponse = await fetchFromProvider(fallbackUrl, requestOptions, apiConfig);
+      if (fallbackResponse.ok) return fallbackResponse;
+    }
+    return primaryResponse;
+  }, apiConfig, maxTokens, reasoningConfig !== undefined, signal);
+  return readV2Response(response, "openai-compatible", maxTokens, effectiveMaxTokens);
 }
 
 /** Strict JSON request used by Text DNA; it preserves finish_reason and usage. */

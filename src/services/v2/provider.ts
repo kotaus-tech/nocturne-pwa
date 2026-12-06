@@ -94,6 +94,12 @@ export interface V2JsonResult<T = any> {
   metadata: V2ResponseMetadata;
 }
 
+export interface V2JsonOptions {
+  systemPrompt?: string;
+  temperature?: number;
+  signal?: AbortSignal;
+}
+
 /**
  * Достаёт текст из форматов разных провайдеров (части Gemini,
  * choices OpenAI, message Ollama, включая «думающие» модели).
@@ -304,7 +310,7 @@ function parseV2JsonStrict(
   raw: string,
   metadata: V2ResponseMetadata
 ): any {
-  const text = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
+  const text = raw.trim();
 
   // Проверяем finish_reason до попытки угадать структуру: при MAX_TOKENS
   // даже случайно разобравшийся префикс нельзя считать полным ответом.
@@ -349,10 +355,10 @@ interface RawV2Response {
 async function requestV2Raw(
   apiConfig: ApiConfig,
   turns: V2Turn[],
-  maxTokens: number
+  maxTokens: number,
+  { systemPrompt, temperature = 0.9, signal }: V2JsonOptions = {}
 ): Promise<RawV2Response> {
-  // Локальным моделям нужна разумная температура и выключенные размышления.
-  const temperature = 0.9;
+  signal?.throwIfAborted();
 
   if (apiConfig.mode === "gemini") {
     const model = apiConfig.model || "gemini-2.0-flash";
@@ -368,7 +374,9 @@ async function requestV2Raw(
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({
+          ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
           contents,
           generationConfig: {
             temperature,
@@ -418,6 +426,7 @@ async function requestV2Raw(
     role: turn.role === "assistant" ? "assistant" : "user",
     content: turn.content,
   }));
+  if (systemPrompt) messages.unshift({ role: "system", content: systemPrompt });
 
   const bodyPayload: Record<string, any> = {
     model: apiConfig.model || (isOllama ? "llama3.1" : "openai/gpt-4o-mini"),
@@ -442,6 +451,7 @@ async function requestV2Raw(
   const requestOptions = {
     method: "POST",
     headers,
+    signal,
     body: JSON.stringify(bodyPayload),
   };
 
@@ -449,6 +459,7 @@ async function requestV2Raw(
 
   // Тот же 404-фолбэк, что у V1 (Ollama /api/chat ↔ /v1/chat/completions).
   if (!res.ok && res.status === 404 && fallbackUrl) {
+    signal?.throwIfAborted();
     const fallbackRes = await fetchFromProvider(fallbackUrl, requestOptions, apiConfig);
     if (fallbackRes.ok) res = fallbackRes;
   }
@@ -482,9 +493,11 @@ async function requestV2Raw(
 export async function requestV2JsonDetailed(
   apiConfig: ApiConfig,
   turns: V2Turn[],
-  maxTokens = 4600
+  maxTokens = 4600,
+  options?: V2JsonOptions
 ): Promise<V2JsonResult> {
-  const response = await requestV2Raw(apiConfig, turns, maxTokens);
+  const response = await requestV2Raw(apiConfig, turns, maxTokens, options);
+  options?.signal?.throwIfAborted();
   const value = parseV2JsonStrict(response.rawText, response.metadata);
   return { value, rawText: response.rawText, metadata: response.metadata };
 }

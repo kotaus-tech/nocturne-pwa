@@ -192,8 +192,8 @@ describe("групповая сцена: контекст запроса", () =>
 
     expect(prompt).toContain("ГРУППОВАЯ СЦЕНА");
     expect(prompt).toContain("Ты отыгрываешь ТОЛЬКО Ая");
-    expect(prompt).toContain("- Мира: Спокойная и внимательная.");
-    expect(prompt).toContain("- Ян: Спокойная и внимательная.");
+    expect(prompt).toContain("- Мира: без дополнительных деталей");
+    expect(prompt).toContain("- Ян: без дополнительных деталей");
   });
 
   it("без сцены блок не добавляется — одиночный промпт не меняется", () => {
@@ -375,13 +375,13 @@ describe("групповая сцена: состав и говорящие", ()
     );
   });
 
-  it("подпись ставится только на чужие реплики", () => {
-    const label = buildAssistantLabeler("c-1", "c-1", (message) =>
-      message.characterName || ""
+  it("подписывает все реплики и предпочитает сохранённое имя автора", () => {
+    const label = buildAssistantLabeler((message) =>
+      resolveSpeakerName(message, main, index, "Странник")
     );
 
-    expect(label(assistantMessage("m-1", "c-1", "Ая", "— Раз."))).toBeUndefined();
-    expect(label(assistantMessage("m-2", "c-2", "Мира", "— Два."))).toBe("Мира");
+    expect(label(assistantMessage("m-1", "c-1", "Ая", "— Раз."))).toBe("Ая");
+    expect(label(assistantMessage("m-2", "c-2", "Старое имя Миры", "— Два."))).toBe("Старое имя Миры");
     // старое сообщение без characterId принадлежит основному персонажу
     expect(
       label({
@@ -392,7 +392,7 @@ describe("групповая сцена: состав и говорящие", ()
         currentSwipeIndex: 0,
         timestamp: 1,
       })
-    ).toBeUndefined();
+    ).toBe("Ая");
   });
 
   it("прерванный ход дожимает только тех, кто не ответил", () => {
@@ -431,7 +431,7 @@ describe("групповая сцена: ход по очереди", () => {
       assistantMessage("m-2", "c-1", "Ая", "— Привет."),
     ];
 
-    const label = buildAssistantLabeler("c-2", main.id, (message) =>
+    const label = buildAssistantLabeler((message) =>
       resolveSpeakerName(message, main, index, "Странник")
     );
     const turns = messagesToTurns(history, label);
@@ -459,7 +459,7 @@ describe("групповая сцена: ход по очереди", () => {
 
     const turns = messagesToTurns(
       context,
-      buildAssistantLabeler("c-2", main.id, (message) =>
+      buildAssistantLabeler((message) =>
         resolveSpeakerName(message, main, index, "Странник")
       )
     );

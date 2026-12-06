@@ -1,10 +1,57 @@
 import type { ApiConfig, Message, ThinkingMode } from "../types";
 import { parseMetaBlock, type ParsedResponse } from "./metaParser";
 import { fateResultForRoll } from "./dice";
+import { TURN_CONTEXT_HEADER } from "./promptBuilder";
 
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
+}
+
+export interface LlmUsageStats {
+  promptTokens?: number;
+  completionTokens?: number;
+  cachedTokens?: number;
+  cacheWriteTokens?: number;
+  model?: string;
+  timestamp: number;
+}
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function readLlmUsage(data: any, previous?: LlmUsageStats): LlmUsageStats | undefined {
+  const usage = data?.usage;
+  const gemini = data?.usageMetadata;
+  if (!usage && !gemini) return previous;
+  const details = usage?.prompt_tokens_details;
+  const promptTokens = tokenCount(gemini?.promptTokenCount) ?? tokenCount(usage?.prompt_tokens);
+  const completionTokens = tokenCount(gemini?.candidatesTokenCount) ?? tokenCount(usage?.completion_tokens);
+  const cachedTokens = tokenCount(gemini?.cachedContentTokenCount)
+    ?? tokenCount(details?.cached_tokens)
+    ?? tokenCount(usage?.prompt_cache_hit_tokens)
+    ?? tokenCount(usage?.cache_read_input_tokens);
+  const cacheWriteTokens = tokenCount(details?.cache_write_tokens)
+    ?? tokenCount(usage?.cache_creation_input_tokens);
+  const model = data?.modelVersion ?? data?.model;
+  if ([promptTokens, completionTokens, cachedTokens, cacheWriteTokens].every((count) => count === undefined)) {
+    return previous;
+  }
+  return {
+    promptTokens: promptTokens ?? previous?.promptTokens,
+    completionTokens: completionTokens ?? previous?.completionTokens,
+    cachedTokens: cachedTokens ?? previous?.cachedTokens,
+    cacheWriteTokens: cacheWriteTokens ?? previous?.cacheWriteTokens,
+    model: typeof model === "string" && model ? model : previous?.model,
+    timestamp: Date.now(),
+  };
+}
+
+function isTurnTail(turn: ChatTurn | undefined): boolean {
+  return turn?.role === "user" && turn.content.startsWith(TURN_CONTEXT_HEADER);
 }
 
 export interface GeminiContentPart {
@@ -317,28 +364,22 @@ export function formatApiError(
 }
 
 function sanitizeGeminiContents(turns: ChatTurn[]): GeminiContent[] {
-  const validTurns = turns.filter((t) => typeof t.content === "string" && t.content.trim().length > 0);
-  if (validTurns.length === 0) {
-    return [{ role: "user", parts: [{ text: "..." }] }];
-  }
-
-  const rawContents: GeminiContent[] = validTurns.map((t) => ({
-    role: t.role === "assistant" ? "model" : "user",
-    parts: [{ text: t.content }],
-  }));
-
   const merged: GeminiContent[] = [];
-  for (const item of rawContents) {
-    if (merged.length > 0 && merged[merged.length - 1].role === item.role) {
-      const prevText = merged[merged.length - 1].parts[0]?.text || "";
-      const currentText = item.parts[0]?.text || "";
-      merged[merged.length - 1].parts[0] = { text: `${prevText}\n\n${currentText}` };
+  for (const turn of turns) {
+    if (typeof turn.content !== "string" || !turn.content.trim()) continue;
+    const role = turn.role === "assistant" ? "model" : "user";
+    const previous = merged.at(-1);
+    if (previous?.role === role) {
+      // Смежные реплики одной роли остаются отдельными текстовыми частями:
+      // новый ответ персонажа или хвост не переписывает предыдущую часть.
+      previous.parts.push({ text: `\n\n${turn.content}` });
     } else {
-      merged.push({ role: item.role, parts: [{ text: item.parts[0]?.text || "" }] });
+      merged.push({ role, parts: [{ text: turn.content }] });
     }
   }
 
-  if (merged.length > 0 && merged[0].role === "model") {
+  if (merged.length === 0) return [{ role: "user", parts: [{ text: "..." }] }];
+  if (merged[0].role === "model") {
     merged.unshift({
       role: "user",
       parts: [{ text: "[Начало истории]" }],
@@ -562,6 +603,8 @@ export interface ChatRequestExtras {
   reasoningOff?: boolean;
   expectJson?: boolean;
   withoutThoughtPrefix?: boolean;
+  useCacheOptions?: boolean;
+  onUsage?: (usage: LlmUsageStats) => void;
 }
 
 async function callOllamaStream(
@@ -854,12 +897,13 @@ async function fetchThroughProxy(url: string, options: RequestInit): Promise<Res
 
   // Если вместо Edge Function хостинг отдаёт SPA/404, прямой CORS-запрос
   // не должен быть единственным сообщением, которое видит пользователь.
-  if (contentType.includes("text/html")) {
+  const isOptionRejection = res.status === 400 || res.status === 422;
+  if (contentType.includes("text/html") && !isOptionRejection) {
     throw new ProxyChannelError(proxyUnavailableMessage(url));
   }
 
   if (!res.ok) {
-    if (!contentType.includes("json")) {
+    if (!contentType.includes("json") && !isOptionRejection) {
       throw new ProxyChannelError(proxyUnavailableMessage(url));
     }
 
@@ -926,10 +970,62 @@ export async function fetchFromProvider(
   try {
     return await resilientFetch(url, options, allowProxy);
   } catch (cause) {
+    if (options.signal?.aborted || isAbortError(cause)) throw cause;
     throw new Error(
       formatApiError(cause, undefined, undefined, config.baseUrl, config.model)
     );
   }
+}
+
+type CompletionPayload = Record<string, unknown> & {
+  messages: ({ role: "system"; content: string } | ChatTurn)[];
+  stream: boolean;
+};
+
+async function fetchChatCompletion(
+  config: ApiConfig,
+  { isOllama, primaryUrl, fallbackUrl }: ReturnType<typeof resolveEndpoints>,
+  body: CompletionPayload,
+  useCacheOptions: boolean,
+  signal?: AbortSignal
+): Promise<Response> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (config.apiKey?.trim()) headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
+
+  const includeUsage = useCacheOptions && body.stream && !isOllama;
+  const explicitCache = useCacheOptions && config.mode === "openai" && !isOllama && config.explicitCacheControl === true;
+  const tail = body.messages.at(-1);
+  const lastHistory = body.messages.length - (tail?.role !== "system" && isTurnTail(tail) ? 2 : 1);
+  const messages = explicitCache ? body.messages.map((message, index) =>
+    index === 0 || index === lastHistory
+      ? {
+          ...message,
+          content: [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }],
+        }
+      : message
+  ) : body.messages;
+  const payload = {
+    ...body,
+    messages,
+    ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+  };
+  const allowProxy = !isLocalEndpoint(config.baseUrl);
+
+  async function send(requestBody: object): Promise<Response> {
+    signal?.throwIfAborted();
+    const options = { method: "POST", headers, body: JSON.stringify(requestBody), signal };
+    const result = await resilientFetch(primaryUrl, options, allowProxy);
+    if (result.status !== 404 || !fallbackUrl) return result;
+    void result.body?.cancel().catch(() => {});
+    return resilientFetch(fallbackUrl, options, allowProxy);
+  }
+
+  const response = await send(payload);
+  if ((includeUsage || explicitCache) && (response.status === 400 || response.status === 422)) {
+    void response.body?.cancel().catch(() => {});
+    return send(body);
+  }
+  return response;
 }
 
 async function callOpenAICompatibleStream(
@@ -940,15 +1036,10 @@ async function callOpenAICompatibleStream(
   signal?: AbortSignal,
   extras: ChatRequestExtras = {}
 ): Promise<string> {
-  const { primaryUrl, fallbackUrl } = resolveEndpoints(config.baseUrl);
+  const endpoints = resolveEndpoints(config.baseUrl);
   const isDeepSeek = isDeepSeekEndpoint(config);
 
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (config.apiKey && config.apiKey.trim().length > 0) {
-    headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
-  }
-
-  const bodyPayload: Record<string, any> = {
+  const bodyPayload: CompletionPayload = {
     model: config.model || (isDeepSeek ? "deepseek-chat" : "openai/gpt-4o-mini"),
     messages: [{ role: "system", content: systemPrompt }, ...turns],
     stream: true,
@@ -971,25 +1062,9 @@ async function callOpenAICompatibleStream(
     bodyPayload.reasoning = { enabled: false };
   }
 
-  const allowProxy = !isLocalEndpoint(config.baseUrl);
-
   let res: Response;
   try {
-    res = await resilientFetch(primaryUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(bodyPayload),
-      signal,
-    }, allowProxy);
-
-    if (!res.ok && res.status === 404 && fallbackUrl) {
-      res = await resilientFetch(fallbackUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(bodyPayload),
-        signal,
-      }, allowProxy);
-    }
+    res = await fetchChatCompletion(config, endpoints, bodyPayload, extras.useCacheOptions !== false, signal);
   } catch (netErr) {
     if (signal?.aborted || isAbortError(netErr)) throw netErr;
     throw new LLMRequestError(
@@ -1013,12 +1088,11 @@ async function callOpenAICompatibleStream(
   let reasoningAccumulator = "";
   let providerErrorText = "";
   let buffer = "";
+  let usage: LlmUsageStats | undefined;
 
   readStream: while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
+    buffer += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
 
@@ -1034,6 +1108,7 @@ async function callOpenAICompatibleStream(
         }
         try {
           const parsed = JSON.parse(dataStr);
+          usage = readLlmUsage(parsed, usage);
 
           if (!providerErrorText) {
             const providerError = extractProviderError(parsed);
@@ -1065,8 +1140,10 @@ async function callOpenAICompatibleStream(
         } catch {}
       }
     }
+    if (done) break;
   }
 
+  if (usage) extras.onUsage?.(usage);
   if (!fullOutput.trim() && !reasoningAccumulator.trim() && providerErrorText) {
     // Ошибка пришла прямо в потоке, текста нет — показываем причину, а не
     // «модель промолчала».
@@ -1151,19 +1228,18 @@ async function callGeminiStream(
   }
 
   if (!res.body) {
-    return callGemini(config, systemPrompt, turns, signal);
+    return callGemini(config, systemPrompt, turns, signal, extras);
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let fullOutput = "";
   let buffer = "";
+  let usage: LlmUsageStats | undefined;
 
   readStream: while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
+    buffer += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
 
@@ -1188,6 +1264,7 @@ async function callGeminiStream(
 
       try {
         const parsed = JSON.parse(line);
+        usage = readLlmUsage(parsed, usage);
         const candidate = parsed?.candidates?.[0];
 
         if (candidate?.finishReason === "SAFETY") {
@@ -1208,12 +1285,14 @@ async function callGeminiStream(
         if (e instanceof Error && e.message.includes("SAFETY")) throw e;
       }
     }
+    if (done) break;
   }
 
   if (!fullOutput || !fullOutput.trim()) {
-    return callGemini(config, systemPrompt, turns, signal);
+    return callGemini(config, systemPrompt, turns, signal, extras);
   }
 
+  if (usage) extras.onUsage?.(usage);
   return fullOutput;
 }
 
@@ -1343,7 +1422,9 @@ export async function callBackgroundLLM(
   const supportsStreaming =
     config.streamEnabled !== false && config.localStreamEnabled !== false;
 
-  const base: ChatRequestExtras = { expectJson, withoutThoughtPrefix: true };
+  // Фоновые задачи сами повторяют запрос при отказе от JSON/reasoning.
+  // Параметры кэша не должны добавлять ещё один уровень повторов.
+  const base: ChatRequestExtras = { expectJson, withoutThoughtPrefix: true, useCacheOptions: false };
 
   // Лестница дополнительных полей. Провайдеры по-разному относятся к
   // `response_format` и `reasoning`, и заранее это не угадать: кто-то молча
@@ -1421,17 +1502,12 @@ async function callOpenAICompatible(
   signal?: AbortSignal,
   extras: ChatRequestExtras = {}
 ): Promise<string> {
-  const { isOllama, primaryUrl, fallbackUrl } = resolveEndpoints(config.baseUrl);
+  const endpoints = resolveEndpoints(config.baseUrl);
   const isDeepSeek = isDeepSeekEndpoint(config);
 
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (config.apiKey && config.apiKey.trim().length > 0) {
-    headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
-  }
+  let bodyPayload: CompletionPayload;
 
-  let bodyPayload: Record<string, any>;
-
-  if (isOllama) {
+  if (endpoints.isOllama) {
     const shouldThink =
       config.thinkingMode === "HIGH" ||
       config.thinkingMode === "MEDIUM" ||
@@ -1484,25 +1560,9 @@ async function callOpenAICompatible(
     }
   }
 
-  const allowProxy = !isLocalEndpoint(config.baseUrl);
-
   let res: Response;
   try {
-    res = await resilientFetch(primaryUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(bodyPayload),
-      signal,
-    }, allowProxy);
-
-    if (!res.ok && res.status === 404 && fallbackUrl) {
-      res = await resilientFetch(fallbackUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(bodyPayload),
-        signal,
-      }, allowProxy);
-    }
+    res = await fetchChatCompletion(config, endpoints, bodyPayload, extras.useCacheOptions !== false, signal);
   } catch (netErr) {
     if (signal?.aborted || isAbortError(netErr)) throw netErr;
     throw new LLMRequestError(
@@ -1544,6 +1604,8 @@ async function callOpenAICompatible(
   }
 
   if (!content) throw new LLMRequestError(EMPTY_ANSWER_MESSAGE);
+  const usage = readLlmUsage(data);
+  if (usage) extras.onUsage?.(usage);
   return content;
 }
 
@@ -1627,6 +1689,8 @@ async function callGemini(
   }
 
   if (typeof text !== "string" || !text) throw new Error("Gemini вернул пустой ответ.");
+  const usage = readLlmUsage(data);
+  if (usage) extras.onUsage?.(usage);
   return text;
 }
 
@@ -1637,9 +1701,14 @@ export async function requestRoleplayReply(
   onChunk?: (streamedText: string) => void,
   baseStats?: import("../types").RelationshipStats,
   signal?: AbortSignal
-): Promise<ParsedResponse> {
-  const raw = await callLLM(config, systemPrompt, turns, onChunk, signal);
-  return parseMetaBlock(raw, baseStats);
+): Promise<ParsedResponse & { usage?: LlmUsageStats }> {
+  let usage: LlmUsageStats | undefined;
+  const raw = await callLLM(config, systemPrompt, turns, onChunk, signal, {
+    onUsage: (stats) => {
+      usage = { ...stats, model: stats.model ?? (config.model || undefined) };
+    },
+  });
+  return { ...parseMetaBlock(raw, baseStats), usage };
 }
 
 export interface ConnectionTestResult {

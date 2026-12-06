@@ -1,6 +1,7 @@
 import type {
   Character,
   ChatSession,
+  KnowledgeFactRuntimeState,
   Message,
   ParticipantMemory,
   SceneSessionPatch,
@@ -20,6 +21,8 @@ import {
   sanitizePrivateNotes,
 } from "./groupScene";
 import { newId } from "../utils/id";
+import { MIN_WORLD_CLUE_COOLDOWN } from "./scenarioProjector";
+import { joinChronicleEntries } from "./sceneChronicle";
 
 /**
  * Единая шина изменений состояния групповой ветки (ТЗ §2.6, §10).
@@ -63,8 +66,13 @@ interface Draft {
   currentStats: ChatSession["currentStats"];
   participantStats: Record<string, ChatSession["currentStats"]>;
   summary: string;
+  chronicleEntries: ChatSession["chronicleEntries"];
   participantMemory: Record<string, ParticipantMemory>;
-  settings: Pick<ChatSession, "liveScene" | "offscreenLifeEnabled" | "offscreenTickInterval">;
+  scenarioBible: ChatSession["scenarioBible"];
+  factState: ChatSession["factState"];
+  firedClueIds: ChatSession["firedClueIds"];
+  lastWorldClueTurn: ChatSession["lastWorldClueTurn"];
+  settings: Pick<ChatSession, "liveScene" | "strictPresenceFilter" | "offscreenLifeEnabled" | "offscreenTickInterval">;
 }
 
 function makeDraft(session: ChatSession): Draft {
@@ -84,9 +92,15 @@ function makeDraft(session: ChatSession): Draft {
       ])
     ),
     summary: session.summary ?? "",
+    chronicleEntries: session.chronicleEntries,
     participantMemory: deepCopyMemory(session.participantMemory ?? {}),
+    scenarioBible: session.scenarioBible,
+    factState: session.factState,
+    firedClueIds: session.firedClueIds,
+    lastWorldClueTurn: session.lastWorldClueTurn,
     settings: {
       liveScene: session.liveScene,
+      strictPresenceFilter: session.strictPresenceFilter,
       offscreenLifeEnabled: session.offscreenLifeEnabled,
       offscreenTickInterval: session.offscreenTickInterval,
     },
@@ -186,6 +200,23 @@ function applyPresencePatch(
 
   if (presence.absentReasons !== undefined) {
     draft.absentReasons = { ...presence.absentReasons };
+  }
+
+  if (presence.participant) {
+    const { id, isPresent, reason } = presence.participant;
+    const castIds = context.participants.map((member) => member.id);
+    if (castIds.includes(id)) {
+      const active = new Set(draft.activeCharacterIds ?? castIds);
+      if (isPresent) {
+        active.add(id);
+        delete draft.absentReasons[id];
+      } else if (active.has(id) && castIds.some((memberId) => memberId !== id && active.has(memberId))) {
+        active.delete(id);
+        if (reason?.trim()) draft.absentReasons[id] = reason.trim().slice(0, 120);
+        else delete draft.absentReasons[id];
+      }
+      draft.activeCharacterIds = castIds.filter((memberId) => active.has(memberId));
+    }
   }
 
   // Обслуживание указателей отсутствия по переходам.
@@ -331,6 +362,51 @@ function applySceneShift(draft: Draft, patch: SceneSessionPatch): void {
   }
 }
 
+function applyScenarioPatch(draft: Draft, patch: SceneSessionPatch, participants: Character[]): void {
+  const bible = draft.scenarioBible;
+  if (!bible) return;
+
+  if (patch.factStatePatch || patch.factStateForgetPatch) {
+    const members = new Set([...participants.map((participant) => participant.id), "player"]);
+    for (const fact of bible.knowledgeFacts) {
+      const addition = patch.factStatePatch?.[fact.id];
+      const removal = patch.factStateForgetPatch?.[fact.id];
+      if (!addition && !removal) continue;
+
+      const previous = draft.factState?.[fact.id]?.knownByIds ?? [];
+      const learned = new Set(previous);
+      for (const id of addition?.knownByIds ?? []) {
+        if (members.has(id) && !fact.holderIds.includes(id)) learned.add(id);
+      }
+      for (const id of removal ?? []) learned.delete(id);
+
+      const knownByIds = [...learned];
+      if (knownByIds.length === previous.length && knownByIds.every((id) => previous.includes(id))) continue;
+
+      // «Раскрыт» означает, что весь состав NPC знает факт, включая изначальных владельцев.
+      const status: KnowledgeFactRuntimeState["status"] = knownByIds.length === 0
+        ? "hidden"
+        : participants.length > 0 && participants.every(({ id }) => fact.holderIds.includes(id) || learned.has(id))
+          ? "revealed"
+          : "partially_surfaced";
+      draft.factState = {
+        ...draft.factState,
+        [fact.id]: { knownByIds, status, updatedAt: addition?.updatedAt ?? Date.now() },
+      };
+    }
+  }
+
+  const fired = patch.firedCluePatch;
+  if (fired && Number.isInteger(fired.turnIndex) && fired.turnIndex >= 0 &&
+      fired.turnIndex - (draft.lastWorldClueTurn ?? -99) >= MIN_WORLD_CLUE_COOLDOWN &&
+      !draft.firedClueIds?.includes(fired.clueId) &&
+      bible.worldThreads.some((thread) => (thread.minTurn ?? 0) <= fired.turnIndex &&
+        thread.surfaceClues.some((clue) => clue.id === fired.clueId))) {
+    draft.firedClueIds = [...(draft.firedClueIds ?? []), fired.clueId];
+    draft.lastWorldClueTurn = fired.turnIndex;
+  }
+}
+
 /** Редьюсер одного патча поверх черновика состояния. */
 function applyPatchToDraft(
   draft: Draft,
@@ -373,13 +449,28 @@ function applyPatchToDraft(
   if (patch.summaryPatch !== undefined) {
     draft.summary = patch.summaryPatch;
   }
+  if (patch.chronicleEntriesPatch && !offscreenPatchIsStale(draft, patch)) {
+    const { mode, entries } = patch.chronicleEntriesPatch;
+    const merged = new Map(
+      (mode === "append" ? draft.chronicleEntries ?? [] : []).map((entry) => [entry.id, entry])
+    );
+    for (const entry of entries) {
+      if (!merged.has(entry.id)) merged.set(entry.id, entry);
+    }
+    draft.chronicleEntries = [...merged.values()];
+    draft.summary = joinChronicleEntries(draft.chronicleEntries);
+  }
 
   applySceneShift(draft, patch);
   applyMemoryPatch(draft, patch);
+  applyScenarioPatch(draft, patch, context.participants);
 
   if (patch.settingsPatch) {
     if (patch.settingsPatch.liveScene !== undefined) {
       draft.settings.liveScene = patch.settingsPatch.liveScene;
+    }
+    if (patch.settingsPatch.strictPresenceFilter !== undefined) {
+      draft.settings.strictPresenceFilter = patch.settingsPatch.strictPresenceFilter;
     }
     if (patch.settingsPatch.offscreenLifeEnabled !== undefined) {
       draft.settings.offscreenLifeEnabled = patch.settingsPatch.offscreenLifeEnabled;
@@ -457,10 +548,18 @@ export function reduceScenePatches(
       currentStats: draft.currentStats,
       participantStats: draft.participantStats,
       summary: draft.summary,
+      ...(draft.chronicleEntries !== session.chronicleEntries ? { chronicleEntries: draft.chronicleEntries } : {}),
       participantMemory: draft.participantMemory,
       liveScene: draft.settings.liveScene,
       offscreenLifeEnabled: draft.settings.offscreenLifeEnabled,
       offscreenTickInterval: draft.settings.offscreenTickInterval,
+      ...(draft.settings.strictPresenceFilter !== session.strictPresenceFilter
+        ? { strictPresenceFilter: draft.settings.strictPresenceFilter }
+        : {}),
+      ...(draft.factState !== session.factState ? { factState: draft.factState } : {}),
+      ...(draft.firedClueIds !== session.firedClueIds
+        ? { firedClueIds: draft.firedClueIds, lastWorldClueTurn: draft.lastWorldClueTurn }
+        : {}),
       updatedAt: Date.now(),
     },
     remoteMessages,

@@ -2,6 +2,7 @@ import {
   House,
   MessagesSquare,
   Users,
+  BookOpen,
   Settings,
   UserCircle2,
 } from "lucide-react";
@@ -11,6 +12,7 @@ export type TabKey =
   | "home"
   | "chats"
   | "characters"
+  | "scenarios"
   | "settings"
   | "persona"
   | "memory"
@@ -28,10 +30,12 @@ const TABS: {
   key: TabKey;
   label: string;
   icon: typeof House;
+  compactLabel?: string;
 }[] = [
   { key: "home", label: "Главная", icon: House },
   { key: "chats", label: "Чаты", icon: MessagesSquare },
-  { key: "characters", label: "Персонажи", icon: Users },
+  { key: "characters", label: "Персонажи", compactLabel: "Герои", icon: Users },
+  { key: "scenarios", label: "Сценарии", icon: BookOpen },
   { key: "persona", label: "Персона", icon: UserCircle2 },
   { key: "settings", label: "Настройки", icon: Settings },
 ];
@@ -46,8 +50,8 @@ export function BottomNav({ active, onChange }: BottomNavProps) {
         "shadow-[0_16px_40px_-8px_rgba(0,0,0,0.7)] backdrop-blur-xl"
       )}
     >
-      <div className="mx-auto grid w-full grid-cols-5 gap-1">
-        {TABS.map(({ key, label, icon: Icon }) => {
+      <div className="mx-auto grid w-full grid-cols-6 gap-0.5 sm:gap-1">
+        {TABS.map(({ key, label, compactLabel, icon: Icon }) => {
           const isActive =
             active === key ||
             (key === "settings" && active === "backup");
@@ -56,10 +60,11 @@ export function BottomNav({ active, onChange }: BottomNavProps) {
             <button
               key={key}
               type="button"
+              aria-label={label}
               aria-current={isActive ? "page" : undefined}
               onClick={() => onChange(key)}
               className={cn(
-                "flex min-h-[50px] flex-col items-center justify-center gap-[3px] rounded-2xl py-1 text-[11px] font-semibold transition-colors duration-200",
+                "flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-[3px] rounded-2xl py-1 text-[10px] font-semibold transition-colors duration-200 sm:text-[11px]",
                 isActive
                   ? "bg-accent/[0.16] text-accent-soft-text"
                   : "text-content-secondary hover:bg-white/[0.04] hover:text-content"
@@ -71,7 +76,8 @@ export function BottomNav({ active, onChange }: BottomNavProps) {
                 aria-hidden="true"
                 className="shrink-0"
               />
-              <span className="truncate">{label}</span>
+              <span className={cn("max-w-full truncate", compactLabel && "hidden sm:block")}>{label}</span>
+              {compactLabel && <span className="max-w-full truncate sm:hidden">{compactLabel}</span>}
             </button>
           );
         })}

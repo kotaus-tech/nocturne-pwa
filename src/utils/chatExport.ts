@@ -6,6 +6,7 @@ import {
   sanitizeStats,
 } from "../db";
 import { newId } from "./id";
+import { remapSessionGraph } from "./sessionGraph";
 import type { Character, ChatSession, Message, RelationshipStats } from "../types";
 
 export interface ChatExportBundle {
@@ -181,84 +182,55 @@ export async function saveImportedSession({
   customTitle,
   createNewCharacter = false,
 }: SaveImportedSessionOptions): Promise<{ sessionId: string }> {
-  let finalCharacterId = targetCharacterId;
+  const newSessionId = newId();
+  const messages = preview.rawMessages.map(sanitizeMessage);
+  const messageIdMap = new Map(messages.map((message) => [message.id, newId()]));
 
-  // Если запрошено создание нового персонажа из файла
-  if (createNewCharacter && preview.character) {
-    const newChar: Character = {
-      ...preview.character,
-      id: newId(),
-      createdAt: Date.now(),
-    };
-    await db.characters.put(newChar);
-    finalCharacterId = newChar.id;
-  } else {
-    // Проверяем, существует ли целевой персонаж
-    const existing = await db.characters.get(finalCharacterId);
-    if (!existing) {
-      if (preview.character) {
-        const restored = sanitizeCharacter(preview.character);
-        await db.characters.put(restored);
-        finalCharacterId = restored.id;
+  await db.transaction("rw", db.characters, db.sessions, db.messages, async () => {
+    const now = Date.now();
+    let leader = createNewCharacter && preview.character
+      ? undefined
+      : await db.characters.get(targetCharacterId);
+    if (!leader) {
+      if (createNewCharacter && preview.character) {
+        leader = { ...preview.character, id: newId(), createdAt: now };
       } else {
-        const fallback = sanitizeCharacter({
-          id: finalCharacterId || newId(),
+        leader = preview.character ?? sanitizeCharacter({
+          id: targetCharacterId || newId(),
           name: preview.title ? `Герой: ${preview.title}` : "Восстановленный персонаж",
           tagline: "Восстановлен из импортированного диалога",
         });
-        await db.characters.put(fallback);
-        finalCharacterId = fallback.id;
       }
+      if (!(await db.characters.get(leader.id))) await db.characters.add(leader);
     }
-  }
 
-  // Участники групповой сцены: чужие ветки не перезаписываем, недостающих создаём.
-  const participantIds: string[] = [];
-  for (const participant of preview.participants ?? []) {
-    if (!participant?.id || participant.id === finalCharacterId) continue;
-
-    const existing = await db.characters.get(participant.id);
-    if (!existing) {
-      await db.characters.put({ ...participant, id: participant.id });
+    const raw = preview.rawSession;
+    const originalMainId = typeof raw.characterId === "string" && raw.characterId.trim()
+      ? raw.characterId
+      : preview.character?.id ?? leader.id;
+    const participantIds = Array.isArray(raw.characterIds) ? [...raw.characterIds] : [];
+    for (const participant of preview.participants ?? []) {
+      if (!participant?.id || participant.id === originalMainId) continue;
+      if (!(await db.characters.get(participant.id))) await db.characters.add(participant);
+      participantIds.push(participant.id);
     }
-    participantIds.push(participant.id);
-  }
 
-  const originalMainId =
-    typeof preview.rawSession.characterId === "string"
-      ? preview.rawSession.characterId
-      : undefined;
-
-  const newSessionId = newId();
-  const sessionToSave = sanitizeSession({
-    ...preview.rawSession,
-    id: newSessionId,
-    characterId: finalCharacterId,
-    title: customTitle?.trim() || preview.title,
-    characterIds: participantIds.length > 0 ? participantIds : undefined,
-    participantStats:
-      participantIds.length > 0 ? preview.rawSession.participantStats : undefined,
-    updatedAt: Date.now(),
-  });
-
-  const messagesToSave: Message[] = preview.rawMessages.map((m) => {
-    const clean = sanitizeMessage(m);
-    return {
-      ...clean,
-      characterId:
-        clean.characterId && originalMainId && clean.characterId === originalMainId
-          ? finalCharacterId
-          : clean.characterId,
-      id: newId(),
-      sessionId: newSessionId,
-    };
-  });
-
-  await db.transaction("rw", db.sessions, db.messages, async () => {
-    await db.sessions.put(sessionToSave);
-    if (messagesToSave.length > 0) {
-      await db.messages.bulkPut(messagesToSave);
-    }
+    // Санитайзер должен видеть старого лидера, пока память и присутствие
+    // ещё привязаны к его ID.
+    const session = sanitizeSession({
+      ...raw,
+      characterId: originalMainId,
+      characterIds: participantIds,
+      title: customTitle?.trim() || preview.title,
+      updatedAt: now,
+    });
+    const graph = remapSessionGraph(session, messages, {
+      newSessionId,
+      characterIdMap: new Map([[originalMainId, leader.id]]),
+      messageIdMap,
+    });
+    await db.sessions.add(graph.session);
+    if (graph.messages.length > 0) await db.messages.bulkAdd(graph.messages);
   });
 
   return { sessionId: newSessionId };

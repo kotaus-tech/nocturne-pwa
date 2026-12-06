@@ -24,6 +24,7 @@ import { MysteryPlaceholder } from "../common/MysteryPlaceholder";
 import { CharacterSheet } from "../characters/CharacterSheet";
 import { CharacterEditor } from "../characters/CharacterEditor";
 import { PortraitCard } from "../characters/PortraitCard";
+import { isCatalogCharacter } from "../../utils/scenarioActions";
 import { cn } from "../../utils/cn";
 import { formatChatListTime } from "../../utils/date";
 
@@ -293,7 +294,7 @@ export function HomePage({ onNavigate, onOpenSession, onCreate, onOpenSearch }: 
     [data?.sessions, characterMap]
   );
 
-  const allCharacters = data?.characters ?? [];
+  const allCharacters = useMemo(() => (data?.characters ?? []).filter(isCatalogCharacter), [data?.characters]);
 
   const filteredCharacters = useMemo(() => {
     if (categoryFilter === "favorites") return allCharacters.filter((c) => !!c.isFavorite);

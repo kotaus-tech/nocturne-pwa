@@ -95,6 +95,12 @@ export interface Character {
   blueprintV2?: CharacterBlueprintV2;
   /** Маркер версии генератора: 2 = Character DNA. */
   generatorVersion?: number;
+  /** Короткий публичный фасад (1–2 предложения) для ростера других персонажей. Строго без тайн. */
+  publicSummary?: string;
+  /** Персонаж принадлежит конкретному сценарию и скрыт из общего каталога CharactersPage. */
+  isScenarioScoped?: boolean;
+  /** Ссылка на ScenarioTemplate.id, если персонаж создан из сценария. */
+  scenarioId?: string;
 }
 
 export interface SecretEntry {
@@ -264,6 +270,7 @@ export interface SceneSessionPatch {
   presencePatch?: {
     activeCharacterIds?: string[];
     absentReasons?: Record<string, string>;
+    participant?: { id: string; isPresent: boolean; reason?: string };
   };
   /** Изменение состава через панель режиссёра. */
   compositionPatch?: {
@@ -280,13 +287,18 @@ export interface SceneSessionPatch {
   };
   /** Обновлённая нейтральная хроника (заменяет текущую целиком). */
   summaryPatch?: string;
+  chronicleEntriesPatch?: { mode: "append" | "replace"; entries: ChronicleEntry[] };
   /** Настройки режиссёра, связанные с этой шиной состояния. */
   settingsPatch?: {
     liveScene?: boolean;
+    strictPresenceFilter?: boolean;
     offscreenLifeEnabled?: boolean;
     offscreenTickInterval?: number;
   };
   participantMemoryPatch?: Record<string, Partial<ParticipantMemory>>;
+  factStatePatch?: Record<string, Partial<KnowledgeFactRuntimeState>>;
+  factStateForgetPatch?: Record<string, string[]>;
+  firedCluePatch?: { clueId: string; turnIndex: number };
   /** Сигнал скачка времени/локации — инвалидирует намерения по скоупу. */
   sceneShiftPatch?: SceneShift | null;
   remoteMessagePatch?: {
@@ -319,10 +331,167 @@ export interface SceneRelation {
   text: string;
   /** Когда связь обновили по ходу игры (моделью) — для пометки в панели. */
   updatedAt?: number;
+  /**
+   * mutual (по умолчанию для совместимости) — видно участникам связи;
+   * private_to_from — скрытое отношение/подозрение, видно ТОЛЬКО персонажу `from`.
+   */
+  visibility?: "mutual" | "private_to_from";
+}
+
+export type KnowledgeFactCategory =
+  | "world_fact"
+  | "backstory"
+  | "personal_secret"
+  | "shared_secret"
+  | "hidden_truth"
+  | "player_blindspot"
+  | "false_lead";
+
+export interface KnowledgeFact {
+  /** Стабильный короткий ключ внутри сценария: "F1", "F2"... */
+  id: string;
+  category: KnowledgeFactCategory;
+  /**
+   * В шаблоне — логические ключи участников (или "player");
+   * в сессии — реальные characterId (или "player").
+   */
+  holderIds: string[];
+  hiddenFromIds: string[];
+  /** Полная объективная правда (видна ТОЛЬКО владельцам и тем, кто узнал). */
+  truth: string;
+  /** Наблюдаемая снаружи деталь/след для не-владельцев (не из hiddenFromIds). */
+  observableClue?: string;
+  /** Условие раскрытия (видно только владельцам факта). */
+  revealCondition?: string;
+  /** Опциональные ключевые слова для ленивой активации (если не заданы — активно всегда для holder). */
+  triggerKeys?: string[];
+}
+
+export interface KnowledgeFactRuntimeState {
+  knownByIds: string[];
+  status: "hidden" | "partially_surfaced" | "revealed";
+  updatedAt?: number;
+}
+
+export interface WorldClue {
+  id: string;
+  /** Короткое наблюдаемое проявление среды (1–2 предложения), БЕЗ объяснения скрытой причины. */
+  text: string;
+  /** Опциональные ключевые слова контекста (локация/время суток), повышающие приоритет показа. */
+  triggerKeys?: string[];
+}
+
+export interface WorldThread {
+  id: string;
+  title: string;
+  kind: "external_threat" | "independent_plotline" | "false_lead" | "ambient";
+  /** Скрытая правда линии (никогда не инжектится персонажам, скрыта в Mystery Mode). */
+  truth: string;
+  /** Наблюдаемые детали для детерминированного клиентского вброса (0 API-запросов). */
+  surfaceClues: WorldClue[];
+  /** Минимальное число ходов от старта перед первым срабатыванием. */
+  minTurn?: number;
+}
+
+export interface ScenarioWorld {
+  /** Компактный компас мира (3–5 строк: сеттинг, атмосфера, перечень названий локаций). */
+  compass: string;
+  /** Видимая всем завязка на старте (включая игрока). Строго без спойлеров. */
+  visiblePremise: string;
+  /** Видимое стартовое состояние игрока (например, частичная амнезия — без скрытых причин). */
+  playerStartingState?: string;
+  weatherAndAtmosphere?: string;
+  locationNames: string[];
+}
+
+export interface ScenarioRules {
+  toneAndSpeech: string[];
+  pacingAndReveal: string[];
+  safetyAndRealism: string[];
+  romanceRules?: string[];
+  nonLinearityRules?: string[];
+  /** Если true — правила сценария заменяют дефолтные простыни Slow Burn / Natural Speech в system. */
+  overrideDefaultPacing?: boolean;
+}
+
+export interface ScenarioBible {
+  version: 1;
+  title: string;
+  /** Неизменяемый компактный мир и завязка (никогда не затирается session.summary). */
+  world: ScenarioWorld;
+  /** Ленивый мировой лорбук: полные описания локаций, эпизодические NPC, механики. */
+  worldLorebook: LorebookEntry[];
+  /** Единые правила сценария (живут в кэшируемом system). */
+  rules: ScenarioRules;
+  /** Граф знаний с машинным ACL. */
+  knowledgeFacts: KnowledgeFact[];
+  /** Внешние линии мира и независимые ветки. */
+  worldThreads: WorldThread[];
+  /** Рекомендуемые автонастройки при старте прохождения. */
+  recommendedSettings?: {
+    mysteryMode?: boolean;
+    hideNarrativeMeta?: boolean;
+    liveScene?: boolean;
+    strictPresenceFilter?: boolean;
+    realisticPacing?: boolean;
+    suspenseMode?: boolean;
+  };
+}
+
+/** Переиспользуемый шаблон сценария во вкладке «Сценарии». */
+export interface ScenarioTemplate {
+  id: string;
+  title: string;
+  tagline?: string;
+  genre?: string;
+  tags?: string[];
+  mode: "single" | "group";
+  /** Безопасное превью для карточки (без спойлеров). */
+  safeSummary: string;
+  /** Стартовый опенинг (дословный из исходника). */
+  opening: string;
+  /** Состав участников сценария (черновики с логическими key + пользовательскими аватарами). */
+  cast: Array<{
+    key: string;
+    character: Omit<Character, "id" | "createdAt">;
+  }>;
+  /** Связи между участниками по логическим key. */
+  relations: Array<{
+    fromKey: string;
+    toKey?: string;
+    text: string;
+    visibility?: "mutual" | "private_to_from";
+  }>;
+  bible: ScenarioBible;
+  /** Исходный текст файла (никогда не отправляется в LLM во время игры). */
+  rawSource?: {
+    filename?: string;
+    sourceHash: string;
+    text: string;
+    importedAt: number;
+  };
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChronicleEntry {
+  id: string;
+  text: string;
+  /** Кто физически присутствовал в сцене во время этого фрагмента. undefined = все участники (legacy). */
+  presentCharacterIds?: string[];
+  fromMessageId?: string;
+  toMessageId?: string;
+  createdAt: number;
 }
 
 export interface ChatSession {
   id: string;
+  scenarioId?: string;
+  scenarioBible?: ScenarioBible;
+  factState?: Record<string, KnowledgeFactRuntimeState>;
+  firedClueIds?: string[];
+  lastWorldClueTurn?: number;
+  strictPresenceFilter?: boolean;
   /** Лидер сцены: в групповых ветках — первый из состава. */
   characterId: string;
   /** Групповая ветка: несколько персонажей в одном сюжете. */
@@ -360,6 +529,7 @@ export interface ChatSession {
   memoryExtractedCount?: number;
   title: string;
   summary?: string;
+  chronicleEntries?: ChronicleEntry[];
   storyLog?: StoryLogEntry[];
   directorNotes: string;
   wallpaperUrl?: string;
@@ -405,6 +575,7 @@ export interface ApiConfig {
   temperature: number;
   contextWindow: number;
   thinkingMode?: ThinkingMode;
+  explicitCacheControl?: boolean;
 
   // Универсальный стриминг для всех провайдеров
   streamEnabled?: boolean;

@@ -333,15 +333,19 @@ describe("Text DNA: client metadata and in-memory task", () => {
   });
 });
 
-describe("Text DNA: TXT input helpers", () => {
-  it("принимает .txt с пустым MIME и отклоняет другие расширения", async () => {
-    const valid = { name: "material.TXT", text: async () => "полный текст\nс переносом" } as unknown as File;
-    const invalid = { name: "material.json", text: async () => "{}" } as unknown as File;
-
+describe("Text DNA: текстовые файлы", () => {
+  it.each(["material.TXT", "material.md", "  material.MD  "])("читает %s целиком независимо от MIME", async (name) => {
+    const source = "# Сцена\r\n\r\nПолный текст с переносами\n";
+    const valid = new File([source], name);
     expect(isTextDnaTextFile(valid)).toBe(true);
+    await expect(readTextDnaFile(valid)).resolves.toBe(source);
+  });
+
+  it("отклоняет постороннее расширение даже с текстовым MIME", async () => {
+    const invalid = new File(["{}"], "material.json", { type: "text/plain" });
+
     expect(isTextDnaTextFile(invalid)).toBe(false);
-    await expect(readTextDnaFile(valid)).resolves.toBe("полный текст\nс переносом");
-    await expect(readTextDnaFile(invalid)).rejects.toThrow(/только.*\.txt/i);
+    await expect(readTextDnaFile(invalid)).rejects.toThrow(/только.*\.txt.*\.md/i);
   });
 
   it("не теряет ошибки чтения и не подменяет их тихим пустым результатом", async () => {

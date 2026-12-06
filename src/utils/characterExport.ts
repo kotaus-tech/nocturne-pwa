@@ -5,6 +5,7 @@ import {
   sanitizeMessage,
 } from "../db";
 import { newId } from "./id";
+import { remapSessionGraph } from "./sessionGraph";
 import { downloadBlob, safeFileName } from "./download";
 import type { CardPreviewInfo, NormalizedCard } from "../services/characterCard";
 import type { Character, ChatSession, Message } from "../types";
@@ -190,30 +191,22 @@ export async function saveImportedCharacterBundle({
   const messagesToSave: Message[] = [];
 
   if (includeChats && preview.sessions.length > 0) {
-    // Карта сопоставления старых sessionId -> новым sessionId
-    const sessionIdMap = new Map<string, string>();
-
-    for (const rawSession of preview.sessions) {
-      const freshSessionId = newId();
-      sessionIdMap.set(rawSession.id, freshSessionId);
-
-      sessionsToSave.push({
-        ...rawSession,
-        id: freshSessionId,
-        characterId: newCharacterId,
-        updatedAt: Date.now(),
-      });
+    const messagesBySession = new Map<string, Message[]>();
+    for (const message of preview.messages) {
+      const list = messagesBySession.get(message.sessionId);
+      if (list) list.push(message);
+      else messagesBySession.set(message.sessionId, [message]);
     }
 
-    for (const rawMsg of preview.messages) {
-      const mappedSessionId = sessionIdMap.get(rawMsg.sessionId);
-      if (mappedSessionId) {
-        messagesToSave.push({
-          ...rawMsg,
-          id: newId(),
-          sessionId: mappedSessionId,
-        });
-      }
+    for (const rawSession of preview.sessions) {
+      const messages = messagesBySession.get(rawSession.id) ?? [];
+      const graph = remapSessionGraph(rawSession, messages, {
+        newSessionId: newId(),
+        characterIdMap: new Map([[rawSession.characterId, newCharacterId]]),
+        messageIdMap: new Map(messages.map((message) => [message.id, newId()])),
+      });
+      sessionsToSave.push({ ...graph.session, updatedAt: Date.now() });
+      for (const message of graph.messages) messagesToSave.push(message);
     }
   }
 

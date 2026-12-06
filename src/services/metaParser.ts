@@ -660,7 +660,9 @@ export function parseMetaBlock(
       const match = attrString.match(
         new RegExp(`(?:^|\\s)${key}\\s*=\\s*["']([^"']+)["']`, "i")
       );
-      if (match) parsedAttrs[key] = match[1];
+      // В XML-протоколе "0" означает нулевую дельту. В облачном JSON
+      // абсолютные значения, включая 0, разбираются по прежним правилам.
+      if (match) parsedAttrs[key] = match[1].trim() === "0" ? "+0" : match[1];
     }
 
     const hintMatch = attrString.match(/(?:^|\s)hint\s*=\s*["']([^"']+)["']/i);

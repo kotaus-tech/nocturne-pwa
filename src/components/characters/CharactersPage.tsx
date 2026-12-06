@@ -37,6 +37,7 @@ import {
   type GeneratedGroup,
 } from "../../services/characterGenerator";
 import type { TextDnaResult } from "../../services/textDna";
+import { isCatalogCharacter } from "../../utils/scenarioActions";
 import { createGroupSession, createSession } from "../../utils/sessionActions";
 import { newId } from "../../utils/id";
 import { Modal } from "../common/Modal";
@@ -101,7 +102,7 @@ export function CharactersPage({
   onConsumeCreateIntent,
 }: CharactersPageProps) {
   const characters = useLiveQuery(
-    () => db.characters.orderBy("createdAt").toArray(),
+    () => db.characters.orderBy("createdAt").filter(isCatalogCharacter).toArray(),
     []
   );
 
@@ -855,6 +856,7 @@ export function CharactersPage({
         open={textDnaOpen}
         onClose={() => setTextDnaOpen(false)}
         onApply={handleApplyTextDna}
+        onOpenSession={onOpenSession}
       />
 
       <CharacterImportModal

@@ -342,6 +342,43 @@ export function messageVisibleToCharacter(
     : false;
 }
 
+export const ABSENT_HISTORY_MARKER =
+  "[Пока тебя не было рядом, остальные общались без тебя — содержание этого разговора тебе неизвестно.]";
+
+/** Формирует историю запроса и отдельный набор реплик для активации лора. */
+export function projectSceneHistory(
+  messages: Message[],
+  characterId: string,
+  strict: boolean
+): { history: Message[]; visibleMessages: Message[] } {
+  if (!strict) return { history: messages, visibleMessages: messages };
+
+  const history: Message[] = [];
+  const visibleMessages: Message[] = [];
+  let inGap = false;
+  for (const message of messages) {
+    // Служебные записи и косметическое эхо не означают, что герой отходил.
+    if (message.sender === "system" || message.isLiveSceneEcho) continue;
+
+    if (messageVisibleToCharacter(message, characterId)) {
+      history.push(message);
+      visibleMessages.push(message);
+      inGap = false;
+    } else if (!inGap) {
+      history.push({
+        id: `presence-gap-${message.id}`,
+        sessionId: message.sessionId,
+        sender: "user",
+        swipes: [ABSENT_HISTORY_MARKER],
+        currentSwipeIndex: 0,
+        timestamp: message.timestamp,
+      });
+      inGap = true;
+    }
+  }
+  return { history, visibleMessages };
+}
+
 /**
  * Является ли сообщение частью дистанционной ветки, а не обычной сцены.
  * Новые записи несут `remoteKind`; для старых сохранений дополнительно
@@ -508,20 +545,11 @@ export function statsForCharacter(
   );
 }
 
-/**
- * Подпись реплик для контекста запроса: свои реплики остаются без префикса,
- * реплики других персонажей помечаются именем — модель видит, кто что сказал.
- */
+/** Подпись групповой истории не зависит от того, кто отвечает в этом ходе. */
 export function buildAssistantLabeler(
-  speakerId: string,
-  mainCharacterId: string,
   nameFor: (message: Message) => string
-): (message: Message) => string | undefined {
-  return (message: Message) => {
-    const authorId = message.characterId ?? mainCharacterId;
-    if (authorId === speakerId) return undefined;
-    return nameFor(message);
-  };
+): (message: Message) => string {
+  return (message) => message.characterName?.trim() || nameFor(message);
 }
 
 /**

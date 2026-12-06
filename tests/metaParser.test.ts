@@ -228,6 +228,18 @@ describe("parseMetaBlock: живые связи героев", () => {
 });
 
 describe("parseMetaBlock: шкалы", () => {
+  it("сохраняет локальную шкалу при нулевой дельте и поддерживает прежние абсолютные значения", () => {
+    const result = withBase('<stats tension="0" trust="+2" affection="-3" closeness="55" />\n— Хорошо.');
+    expect(result.text).toBe("— Хорошо.");
+    expect(result.stats).toMatchObject({
+      tension: base.tension,
+      trust: 52,
+      affection: 27,
+      closeness: 55,
+    });
+    expect(withBase('Ответ.\n{"stats":{"tension":0}}').stats?.tension).toBe(0);
+  });
+
   it("понимает числа строкой и дельты", () => {
     const absolute = withBase('Текст.\n```meta\n{"stats":{"trust":"70","affection":"20"}}\n```');
     expect(absolute.stats?.trust).toBe(70);

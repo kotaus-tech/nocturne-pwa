@@ -1,5 +1,6 @@
 import { db } from "../db";
 import { newId } from "./id";
+import { remapSessionGraph } from "./sessionGraph";
 import type {
   Character,
   ChatSession,
@@ -10,6 +11,7 @@ import type {
 import { emptyParticipantMemory } from "../services/groupScene";
 import { pruneOrphanEntries } from "../services/secretChannel";
 import { mysteryModePatch } from "../services/mysteryMode";
+import { chronicleThroughMessages, joinChronicleEntries } from "../services/sceneChronicle";
 
 export interface CreateSessionOptions {
   /** Сохранить персонажа вместе с веткой (используется импортом Text DNA). */
@@ -190,21 +192,24 @@ export async function createGroupSession(
 
 /** Клонирует ветку "с текущего момента" — копирует все сообщения и статы в новую сессию */
 export async function cloneSession(session: ChatSession, newTitle?: string): Promise<ChatSession> {
-  const now = Date.now();
-  const clone: ChatSession = {
-    ...session,
-    id: newId(),
-    title: newTitle ?? `${session.title} (копия)`,
-    createdAt: now,
-    updatedAt: now,
-  };
-  await db.sessions.add(clone);
-
-  const messages = await db.messages.where("sessionId").equals(session.id).sortBy("timestamp");
-  const cloned: Message[] = messages.map((m) => ({ ...m, id: newId(), sessionId: clone.id }));
-  if (cloned.length) await db.messages.bulkAdd(cloned);
-
-  return clone;
+  return db.transaction("rw", db.sessions, db.messages, async () => {
+    const now = Date.now();
+    const messages = await db.messages.where("sessionId").equals(session.id).sortBy("timestamp");
+    const graph = remapSessionGraph(session, messages, {
+      newSessionId: newId(),
+      characterIdMap: new Map(),
+      messageIdMap: new Map(messages.map((message) => [message.id, newId()])),
+    });
+    const clone = {
+      ...graph.session,
+      title: newTitle ?? `${session.title} (копия)`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.sessions.add(clone);
+    if (graph.messages.length) await db.messages.bulkAdd(graph.messages);
+    return clone;
+  });
 }
 
 export async function deleteSessionCascade(sessionId: string): Promise<void> {
@@ -264,18 +269,35 @@ export async function deleteCharacterCascade(characterId: string): Promise<void>
 
 /** Перематывает ветку назад: удаляет все сообщения после указанного (включительно/невключительно) */
 export async function rewindToMessage(sessionId: string, messageId: string, keepMessage: boolean): Promise<void> {
-  const messages = await db.messages.where("sessionId").equals(sessionId).sortBy("timestamp");
-  const idx = messages.findIndex((m) => m.id === messageId);
-  if (idx === -1) return;
-  const cutIdx = keepMessage ? idx + 1 : idx;
-  const toDelete = messages.slice(cutIdx).map((m) => m.id);
-  if (toDelete.length) await db.messages.bulkDelete(toDelete);
-  // Записи журнала тайн, чей источник удалён откатом, тоже уходят.
-  const session = await db.sessions.get(sessionId);
-  if (session?.secretJournal?.length) {
-    const remaining = new Set(messages.slice(0, cutIdx).map((m) => m.id));
-    await db.sessions.update(sessionId, {
-      secretJournal: pruneOrphanEntries(session.secretJournal, remaining),
-    });
-  }
+  await db.transaction("rw", db.sessions, db.messages, async () => {
+    const messages = await db.messages.where("sessionId").equals(sessionId).sortBy("timestamp");
+    const idx = messages.findIndex((message) => message.id === messageId);
+    if (idx === -1) return;
+    const cutIdx = keepMessage ? idx + 1 : idx;
+    const toDelete = messages.slice(cutIdx).map(({ id }) => id);
+    if (!toDelete.length) return;
+
+    await db.messages.bulkDelete(toDelete);
+    const session = await db.sessions.get(sessionId);
+    if (!session) return;
+
+    const remaining = messages.slice(0, cutIdx);
+    const update: Partial<ChatSession> = {};
+    if (session.secretJournal?.length) {
+      update.secretJournal = pruneOrphanEntries(session.secretJournal, new Set(remaining.map(({ id }) => id)));
+    }
+    if (session.chronicleEntries?.length) {
+      const entries = chronicleThroughMessages(session.chronicleEntries, remaining);
+      if (entries.length !== session.chronicleEntries.length) {
+        update.chronicleEntries = entries;
+        update.summary = joinChronicleEntries(entries);
+      }
+    } else if (session.strictPresenceFilter && session.summary?.trim()) {
+      // После перемотки исходные границы старой строки неизвестны.
+      update.chronicleEntries = [{
+        id: newId(), text: session.summary, presentCharacterIds: [], createdAt: Date.now(),
+      }];
+    }
+    if (Object.keys(update).length) await db.sessions.update(sessionId, update);
+  });
 }

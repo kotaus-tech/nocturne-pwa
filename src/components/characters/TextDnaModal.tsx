@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type DragEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
 import { Modal } from "../common/Modal";
 import { getApiConfig } from "../../db";
 import { isLocalEndpoint } from "../../services/apiClient";
+import { buildBlindScenarioPreview, importStoryV2, type StoryImportProgress } from "../../services/storyImportV2";
 import {
   createTextDnaTask,
   extractTextDna,
@@ -25,6 +26,9 @@ import {
   type TextDnaTask,
 } from "../../services/textDna";
 import { cn } from "../../utils/cn";
+import { AVATAR_OPTIONS, prepareImageFile } from "../../utils/image";
+import { saveAndStartScenario } from "../../utils/scenarioActions";
+import { ScenarioCast, ScenarioCoverage } from "../scenarios/ScenarioCardModal";
 import {
   isTextDnaTextFile,
   readTextDnaFile,
@@ -36,7 +40,8 @@ interface Props {
   open: boolean;
   onClose: () => void;
   /** Результат уже извлечён и готов к атомарному сохранению в родительском потоке. */
-  onApply: (result: TextDnaResult, mysteryMode: boolean) => void | Promise<void>;
+  onApply?: (result: TextDnaResult, mysteryMode: boolean) => void | Promise<void>;
+  onOpenSession: (id: string) => void;
 }
 
 type Step = "input" | "working" | "preview";
@@ -287,38 +292,55 @@ function ModeCard({
   );
 }
 
-export function TextDnaModal({ open, onClose, onApply }: Props) {
+export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
+  const deepOnly = !onApply;
   const [step, setStep] = useState<Step>("input");
   const [mode, setMode] = useState<TextDnaMode>("single");
+  const [deep, setDeep] = useState(deepOnly);
   const [source, setSource] = useState("");
   const [sourceVisible, setSourceVisible] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileNotice, setFileNotice] = useState<string | null>(null);
-  const [mysteryMode, setMysteryMode] = useState(false);
+  const [quickMystery, setQuickMystery] = useState(false);
+  const [deepMystery, setDeepMystery] = useState(true);
+  const mysteryMode = deep ? deepMystery : quickMystery;
   const [result, setResult] = useState<TextDnaResult | null>(null);
+  const [scenarioResult, setScenarioResult] = useState<Awaited<ReturnType<typeof importStoryV2>> | null>(null);
+  const [progress, setProgress] = useState<StoryImportProgress | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [workingLabel, setWorkingLabel] = useState("Отправляем полный исходник одним запросом…");
   const [applying, setApplying] = useState(false);
   const operationRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const tokenRef = useRef(0);
   const fileReadTokenRef = useRef(0);
   const wasOpenRef = useRef(false);
   const taskRef = useRef<TextDnaTask | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sourceId = useId();
+  const scenarioPreview = useMemo(
+    () => scenarioResult ? buildBlindScenarioPreview(scenarioResult.scenario) : null,
+    [scenarioResult]
+  );
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setStep("input");
       setMode("single");
+      setDeep(deepOnly);
       setSource("");
-      setSourceVisible(true);
+      setSourceVisible(!deepOnly);
       setIsDragging(false);
       setFileName(null);
       setFileNotice(null);
-      setMysteryMode(false);
+      setQuickMystery(false);
+      setDeepMystery(true);
       setResult(null);
+      setScenarioResult(null);
+      setProgress(null);
+      setAvatarBusy(false);
       setError(null);
       setApplying(false);
       taskRef.current = null;
@@ -326,10 +348,28 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
       operationRef.current = false;
     }
     wasOpenRef.current = open;
+  }, [open, deepOnly]);
+
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      abortRef.current?.abort();
+      tokenRef.current += 1;
+      fileReadTokenRef.current += 1;
+    };
   }, [open]);
 
-  const handleClose = () => {
+  const cancelExtraction = () => {
     tokenRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    operationRef.current = false;
+    setStep("input");
+  };
+
+  const handleClose = () => {
+    if (applying) return;
+    cancelExtraction();
     fileReadTokenRef.current += 1;
     operationRef.current = false;
     taskRef.current = null;
@@ -341,6 +381,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
   const resetTask = () => {
     taskRef.current = null;
     setResult(null);
+    setScenarioResult(null);
     setError(null);
   };
 
@@ -354,7 +395,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
   const handleFile = async (file: File | null | undefined) => {
     if (!file) return;
     if (!isTextDnaTextFile(file)) {
-      setError("Выберите обычный текстовый файл с расширением .txt. Другие форматы не импортируются.");
+      setError("Выберите файл с расширением .txt или .md.");
       setFileNotice(null);
       return;
     }
@@ -366,7 +407,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
       const text = await readTextDnaFile(file);
       if (readToken !== fileReadTokenRef.current) return;
       if (!text.trim()) {
-        setError("TXT-файл пуст. Текущий исходный текст не изменён.");
+        setError("Файл пуст. Текущий исходный текст не изменён.");
         return;
       }
       const replacesExisting = source.trim().length > 0;
@@ -380,7 +421,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
       resetTask();
     } catch (cause) {
       if (readToken !== fileReadTokenRef.current) return;
-      setError(cause instanceof Error ? cause.message : "Не удалось прочитать TXT-файл.");
+      setError(cause instanceof Error ? cause.message : "Не удалось прочитать текстовый файл.");
     }
   };
 
@@ -401,7 +442,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
     setIsDragging(false);
     const files = event.dataTransfer.files;
     if (files.length !== 1) {
-      setError("Перетащите один .txt-файл за раз. Текущий текст не изменён.");
+      setError("Перетащите один файл .txt или .md за раз. Текущий текст не изменён.");
       return;
     }
     void handleFile(files[0]);
@@ -411,28 +452,46 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
     if (operationRef.current || !source.trim()) return;
     operationRef.current = true;
     const token = ++tokenRef.current;
-    const task = isTextDnaTaskCompatible(taskRef.current, source, mode)
-      ? taskRef.current
-      : createTextDnaTask(source, mode);
-    taskRef.current = task;
+    fileReadTokenRef.current += 1;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const task = deep ? undefined : isTextDnaTaskCompatible(taskRef.current, source, mode)
+      ? taskRef.current : createTextDnaTask(source, mode);
+    taskRef.current = task ?? null;
     setError(null);
+    setProgress(null);
     setStep("working");
     setWorkingLabel(
-      task.payload
+      task?.payload
         ? "Показываем уже проверенный результат…"
         : "Отправляем полный исходник одним запросом…"
     );
 
     try {
       const apiConfig = await getApiConfig();
+      controller.signal.throwIfAborted();
       if (!apiConfig || (!apiConfig.apiKey && !isLocalEndpoint(apiConfig.baseUrl))) {
         throw new Error("Не указан API-ключ в Настройках приложения.");
       }
 
-      const extracted = await extractTextDna(apiConfig, source, mode, { task });
+      if (deep) {
+        const extracted = await importStoryV2(apiConfig, source, {
+          filename: fileName ?? undefined,
+          signal: controller.signal,
+          onProgress: (next) => {
+            if (token === tokenRef.current) setProgress(next);
+          },
+        });
+        if (token !== tokenRef.current) return;
+        setScenarioResult(extracted);
+        setStep("preview");
+        return;
+      }
+
+      const extracted = await extractTextDna(apiConfig, source, mode, { task, signal: controller.signal });
       if (token !== tokenRef.current) return;
 
-      if (mysteryMode) {
+      if (mysteryMode && onApply) {
         setApplying(true);
         await onApply(extracted, true);
         if (token === tokenRef.current) onClose();
@@ -447,6 +506,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
       setResult(null);
     } finally {
       if (token === tokenRef.current) {
+        abortRef.current = null;
         operationRef.current = false;
         setApplying(false);
       }
@@ -454,12 +514,17 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
   };
 
   const handleApplyPreview = async () => {
-    if (!result || operationRef.current) return;
+    if ((!scenarioResult && (!result || !onApply)) || operationRef.current || avatarBusy) return;
     operationRef.current = true;
     setApplying(true);
     setError(null);
     try {
-      await onApply(result, false);
+      if (scenarioResult) {
+        const session = await saveAndStartScenario(scenarioResult.scenario, mysteryMode);
+        onOpenSession(session.id);
+      } else if (result && onApply) {
+        await onApply(result, false);
+      }
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Не удалось сохранить импортированный результат.");
@@ -469,9 +534,38 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
     }
   };
 
+  const handleScenarioAvatar = async (index: number, file: File) => {
+    if (!scenarioResult || operationRef.current) return;
+    operationRef.current = true;
+    setAvatarBusy(true);
+    setError(null);
+    const token = tokenRef.current;
+    const key = scenarioResult.scenario.cast[index].key;
+    try {
+      const avatarUrl = await prepareImageFile(file, AVATAR_OPTIONS);
+      if (token !== tokenRef.current) return;
+      setScenarioResult((previous) => previous && ({
+        ...previous,
+        scenario: {
+          ...previous.scenario,
+          cast: previous.scenario.cast.map((member) => member.key === key
+            ? { ...member, character: { ...member.character, avatarUrl } } : member),
+        },
+      }));
+    } catch (cause) {
+      if (token === tokenRef.current) setError(cause instanceof Error ? cause.message : "Не удалось загрузить аватар.");
+    } finally {
+      if (token === tokenRef.current) {
+        operationRef.current = false;
+        setAvatarBusy(false);
+      }
+    }
+  };
+
   const goToInput = () => {
     if (operationRef.current) return;
     setResult(null);
+    setScenarioResult(null);
     setError(null);
     setStep("input");
   };
@@ -482,7 +576,9 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
       onClose={handleClose}
       variant="fullscreen"
       size="lg"
-      title={step === "preview" ? "Проверка перед созданием" : "Создать из текста"}
+      title={step === "preview"
+        ? deep && mysteryMode ? "Слепое превью" : "Проверка перед созданием"
+        : deep ? "Глубокий импорт сценария" : "Создать из текста"}
       footer={
         step === "input" ? (
           <button
@@ -493,20 +589,26 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
           >
             Извлечь и подготовить
           </button>
-        ) : step === "preview" && result ? (
+        ) : step === "working" ? (
+          <button type="button" className="btn btn--secondary min-h-11 w-full" disabled={applying} onClick={cancelExtraction}>
+            Отменить обработку
+          </button>
+        ) : step === "preview" && (result || scenarioResult) ? (
           <div className="flex gap-2.5">
-            <button type="button" onClick={goToInput} disabled={applying} className="btn btn--secondary min-h-12">
+            <button type="button" onClick={goToInput} disabled={applying || avatarBusy} className="btn btn--secondary min-h-12">
               <ArrowLeft size={16} aria-hidden="true" />
               К тексту
             </button>
             <button
               type="button"
               onClick={() => void handleApplyPreview()}
-              disabled={applying}
+              disabled={applying || avatarBusy}
               className="btn btn--primary min-h-12 flex-1"
             >
               {applying && <Loader2 size={17} className="animate-spin" aria-hidden="true" />}
-              {applying ? "Создаём…" : "Создать и открыть чат"}
+              {applying ? "Создаём…" : deep
+                ? mysteryMode ? "Сохранить и начать вслепую" : "Сохранить и начать"
+                : "Создать и открыть чат"}
             </button>
           </div>
         ) : undefined
@@ -514,12 +616,24 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
     >
       {step === "input" && (
         <div className="space-y-5">
-          <p className="mx-1 text-[13px] leading-relaxed text-content-secondary">
-            Вставьте готовый материал другой нейросети: карточку, системный промпт, сценарий, диалоги.
-            Text DNA ничего не выдумывает — переносит факты, правила, связи и сообщения в формат NOCTURNE.
-          </p>
-
-          <div role="radiogroup" aria-label="Что создаём" className="grid grid-cols-2 gap-2.5">
+          {!deepOnly && (
+            <div role="radiogroup" aria-label="Режим импорта" className="grid grid-cols-2 gap-2.5">
+              <ModeCard selected={!deep} title="Быстрый импорт" description="Карточка и готовая ветка"
+                onClick={() => {
+                  if (deep) resetTask();
+                  setDeep(false);
+                }} />
+              <ModeCard selected={deep} title="Глубокий сценарий" description="Мир, персонажи, секреты и новые прохождения"
+                onClick={() => {
+                  if (!deep) {
+                    resetTask();
+                    if (deepMystery) setSourceVisible(false);
+                  }
+                  setDeep(true);
+                }} />
+            </div>
+          )}
+          {!deep && <div role="radiogroup" aria-label="Что создаём" className="grid grid-cols-2 gap-2.5">
             <ModeCard
               selected={mode === "single"}
               title="Один персонаж"
@@ -538,7 +652,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
                 setMode("group");
               }}
             />
-          </div>
+          </div>}
 
           <div
             onDragOver={handleDragOver}
@@ -597,7 +711,7 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".txt,text/plain"
+              accept=".txt,.md,text/plain,text/markdown"
               className="sr-only"
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -611,16 +725,20 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
               className="flex min-h-12 w-full items-center justify-center gap-2 rounded-[14px] border border-dashed border-white/20 text-sm font-semibold text-zinc-300 transition-colors hover:bg-white/[0.04]"
             >
               <Upload size={17} aria-hidden="true" />
-              Загрузить .txt
+              Загрузить .txt или .md
             </button>
             <p className="px-1 text-xs text-content-muted">
-              Текст не обрезается, переносы строк сохраняются. Можно перетащить один .txt
+              Текст и переносы строк сохраняются. Можно перетащить один файл .txt или .md.
               {fileName ? ` · ${fileName}` : ""}
             </p>
             {fileNotice && <p className="px-1 text-xs text-success">{fileNotice}</p>}
           </div>
 
-          <MysteryModeToggle enabled={mysteryMode} onChange={setMysteryMode} />
+          <MysteryModeToggle enabled={mysteryMode} blindPreview={deep} onChange={(enabled) => {
+            if (deep) setDeepMystery(enabled);
+            else setQuickMystery(enabled);
+            if (deep && enabled) setSourceVisible(false);
+          }} />
 
           {error && <ErrorBanner message={error} />}
         </div>
@@ -629,11 +747,28 @@ export function TextDnaModal({ open, onClose, onApply }: Props) {
       {step === "working" && (
         <div className="flex min-h-[46vh] flex-col items-center justify-center gap-4 py-12 text-center">
           <Loader2 size={35} className="animate-spin text-accent" aria-hidden="true" />
-          <p className="text-base font-semibold text-zinc-100">{workingLabel}</p>
-          <p className="max-w-lg text-sm leading-relaxed text-content-secondary">
-            Полный исходный текст отправляется одним structured-JSON запросом. Промежуточные фрагменты и частичные данные не сохраняются; при технической ошибке повтор проверяет только ответ модели.
-          </p>
-          <p className="text-xs text-content-muted">{source.length.toLocaleString("ru-RU")} символов · частичные данные не сохраняются</p>
+          <p role="status" className="text-base font-semibold text-zinc-100">{deep ? progress?.label ?? "Подготовка исходника" : workingLabel}</p>
+          {progress && <progress className="w-full max-w-xs accent-accent" aria-label="Этап импорта"
+            max={progress.totalSteps} value={progress.step + 1} />}
+          <p className="text-xs text-content-muted">{source.length.toLocaleString("ru-RU")} символов</p>
+        </div>
+      )}
+
+      {step === "preview" && scenarioResult && scenarioPreview && (
+        <div className="space-y-5">
+          {!mysteryMode && <h2 className="text-lg font-semibold text-content">{scenarioPreview.title}</h2>}
+          {scenarioPreview.safeSummary && (
+            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-content-secondary">{scenarioPreview.safeSummary}</p>
+          )}
+          <ScenarioCoverage counts={scenarioPreview.counts} />
+          <ScenarioCast cast={scenarioPreview.cast} disabled={applying || avatarBusy}
+            onAvatarFile={(index, file) => void handleScenarioAvatar(index, file)} />
+          {!mysteryMode && scenarioResult.coverage.warnings.length > 0 && (
+            <ul className="list-disc space-y-1 pl-5 text-xs text-warning">
+              {scenarioResult.coverage.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+            </ul>
+          )}
+          {error && <ErrorBanner message={error} />}
         </div>
       )}
 

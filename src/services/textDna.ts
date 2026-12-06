@@ -239,6 +239,7 @@ export interface TextDnaTask {
 export interface ExtractTextDnaOptions {
   /** In-memory task used to reuse a successfully validated result only. */
   task?: TextDnaTask;
+  signal?: AbortSignal;
 }
 
 interface StructuredRequestResult<T> {
@@ -850,7 +851,8 @@ async function requestStructured<T>(
   validate: (value: unknown) => { value?: T; issues: string[] },
   label: string,
   schemaHint: string,
-  maxTokens: number
+  maxTokens: number,
+  signal?: AbortSignal
 ): Promise<StructuredRequestResult<T>> {
   let turns: V2Turn[] = [{ role: "user", content: prompt }];
   let previous = "";
@@ -858,7 +860,12 @@ async function requestStructured<T>(
 
   for (let attempt = 1; attempt <= TEXT_DNA_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const response = await requestV2JsonDetailed(apiConfig, turns, maxTokens);
+      signal?.throwIfAborted();
+      const response = await requestV2JsonDetailed(apiConfig, turns, maxTokens, {
+        systemPrompt: attempt === 1 ? DIRECT_EXTRACTION_RULES : "Исправь только структуру предыдущего ответа. Верни один JSON-объект по заданной схеме.",
+        temperature: 0.2,
+        signal,
+      });
       previous = response.rawText;
       const checked = validate(response.value);
 
@@ -894,6 +901,7 @@ async function requestStructured<T>(
         diagnostics
       );
     } catch (cause) {
+      signal?.throwIfAborted();
       if (cause instanceof TextDnaError) throw cause;
 
       if (cause instanceof V2OutputLimitError) {
@@ -1082,7 +1090,6 @@ function buildDirectPrompt(source: string, mode: TextDnaMode): string {
     ? "РЕЖИМ: single. Извлеки одну основную карточку и данные личной сцены."
     : "РЕЖИМ: group. Извлеки общую сцену, 2–4 основных участников и только подтверждённые направленные отношения.";
   return [
-    DIRECT_EXTRACTION_RULES,
     task,
     "### КОМПАКТНОСТЬ",
     "Верни только поля, необходимые для результата. Не дублируй полные абзацы между полями: смысловое сжатие допустимо, но каждый уникальный факт, правило, секрет, граница знания, диалог и авторский остаток должен остаться хотя бы в одном подходящем текстовом поле.",
@@ -1252,6 +1259,7 @@ export async function extractTextDna(
   mode: TextDnaMode,
   options: ExtractTextDnaOptions = {}
 ): Promise<TextDnaResult> {
+  options.signal?.throwIfAborted();
   if (typeof source !== "string" || source.trim().length === 0) {
     throw new TextDnaError("Вставьте исходный текст: пустой материал невозможно извлечь.");
   }
@@ -1270,7 +1278,8 @@ export async function extractTextDna(
     },
     "прямое извлечение",
     schemaFor(mode),
-    TEXT_DNA_OUTPUT_TOKENS
+    TEXT_DNA_OUTPUT_TOKENS,
+    options.signal
   );
 
   task.corrected = request.corrected;

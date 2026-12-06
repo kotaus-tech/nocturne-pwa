@@ -2,6 +2,7 @@ import Dexie, { type Table } from "dexie";
 import type {
   Character,
   ChatSession,
+  ChronicleEntry,
   SceneRelation,
   Message,
   ParticipantMemory,
@@ -17,6 +18,12 @@ import type {
   ExtractedFact,
   ThoughtMode,
   SecretEntry,
+  KnowledgeFact,
+  KnowledgeFactCategory,
+  KnowledgeFactRuntimeState,
+  ScenarioBible,
+  ScenarioTemplate,
+  WorldThread,
 } from "./types";
 import { DEFAULT_API_CONFIG, DEFAULT_STATS } from "./types";
 import {
@@ -26,6 +33,7 @@ import {
 } from "./utils/backupCrypto";
 import { newId } from "./utils/id";
 import { sanitizeStoredBlueprint } from "./services/v2/schema";
+import { chronicleThroughMessages, joinChronicleEntries } from "./services/sceneChronicle";
 import {
   sanitizeIntention,
   sanitizePrivateNotes,
@@ -41,6 +49,7 @@ class RoleplayDB extends Dexie {
   sessions!: Table<ChatSession, string>;
   messages!: Table<Message, string>;
   kv!: Table<KVRecord, string>;
+  scenarios!: Table<ScenarioTemplate, string>;
 
   constructor() {
     super("ai-roleplay-db");
@@ -49,6 +58,13 @@ class RoleplayDB extends Dexie {
       sessions: "id, characterId, createdAt, updatedAt",
       messages: "id, sessionId, timestamp",
       kv: "key",
+    });
+    this.version(2).stores({
+      characters: "id, name, createdAt",
+      sessions: "id, characterId, createdAt, updatedAt",
+      messages: "id, sessionId, timestamp",
+      kv: "key",
+      scenarios: "id, title, createdAt, updatedAt",
     });
   }
 }
@@ -501,13 +517,23 @@ export function sanitizeAlternateGreetings(
 }
 
 export function sanitizeCharacter(raw: Partial<Character>): Character {
+  return {
+    ...sanitizeCharacterDraft(raw),
+    id: typeof raw?.id === "string" && raw.id.trim() ? raw.id : newId(),
+    createdAt: finiteNumber(raw?.createdAt, Date.now()),
+  };
+}
+
+function sanitizeCharacterDraft(raw: Partial<Character>): Omit<Character, "id" | "createdAt"> {
   const blueprintV2 = sanitizeStoredBlueprint(
     (raw as { blueprintV2?: unknown })?.blueprintV2
   );
 
   return {
-    id: typeof raw?.id === "string" && raw.id.trim() ? raw.id : newId(),
     name: typeof raw?.name === "string" && raw.name.trim() ? raw.name : "Безымянный",
+    publicSummary: optionalString(raw?.publicSummary),
+    isScenarioScoped: optionalBoolean(raw?.isScenarioScoped),
+    scenarioId: optionalString(raw?.scenarioId)?.trim() || undefined,
     defaultPersonaId:
       typeof raw?.defaultPersonaId === "string" ? raw.defaultPersonaId : undefined,
     avatarUrl: typeof raw?.avatarUrl === "string" ? raw.avatarUrl : "",
@@ -533,7 +559,6 @@ export function sanitizeCharacter(raw: Partial<Character>): Character {
     ),
     initialStats: sanitizeStats(raw?.initialStats),
     lorebook: sanitizeLorebook(raw?.lorebook),
-    createdAt: finiteNumber(raw?.createdAt, Date.now()),
     // Character DNA (V2): blueprint сохраняется как опциональное поле;
     // у старых и V1-персонажей его нет, и это нормально.
     ...(typeof raw?.generatorVersion === "number"
@@ -692,8 +717,209 @@ export function sanitizeSceneRelations(raw?: unknown): SceneRelation[] {
       to: typeof item?.to === "string" && item.to.trim() ? item.to.trim() : undefined,
       text: typeof item?.text === "string" ? item.text.trim().slice(0, 400) : "",
       updatedAt: item?.updatedAt ? finiteNumber(item.updatedAt, 0) || undefined : undefined,
+      visibility: sanitizeRelationVisibility(item.visibility),
     }))
     .filter((item) => item.from && item.text);
+}
+
+function sanitizeRelationVisibility(value: unknown): SceneRelation["visibility"] {
+  return value === "mutual" || value === "private_to_from" ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function optionalBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function optionalTurn(value: unknown): number | undefined {
+  const turn = optionalNumber(value);
+  return turn !== undefined && turn >= 0 ? Math.floor(turn) : undefined;
+}
+
+function textList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+    : [];
+}
+
+function objectList(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+const FACT_CATEGORIES: readonly KnowledgeFactCategory[] = [
+  "world_fact", "backstory", "personal_secret", "shared_secret", "hidden_truth",
+  "player_blindspot", "false_lead",
+];
+const THREAD_KINDS: readonly WorldThread["kind"][] = [
+  "external_threat", "independent_plotline", "false_lead", "ambient",
+];
+
+function sanitizeScenarioBible(raw: unknown): ScenarioBible | undefined {
+  if (!isRecord(raw) || raw.version !== 1) return undefined;
+  const world = isRecord(raw.world) ? raw.world : {};
+  const rules = isRecord(raw.rules) ? raw.rules : {};
+  const settings = isRecord(raw.recommendedSettings) ? raw.recommendedSettings : undefined;
+
+  const knowledgeFacts = objectList(raw.knowledgeFacts).flatMap((fact): KnowledgeFact[] => {
+    const id = optionalString(fact.id)?.trim();
+    const category = FACT_CATEGORIES.find((value) => value === fact.category);
+    if (!id || !category || typeof fact.truth !== "string") return [];
+    return [{
+      id,
+      category,
+      holderIds: sanitizeCharacterIds(fact.holderIds),
+      hiddenFromIds: sanitizeCharacterIds(fact.hiddenFromIds),
+      truth: fact.truth,
+      observableClue: optionalString(fact.observableClue),
+      revealCondition: optionalString(fact.revealCondition),
+      triggerKeys: Array.isArray(fact.triggerKeys) ? textList(fact.triggerKeys) : undefined,
+    }];
+  });
+
+  const worldThreads = objectList(raw.worldThreads).flatMap((thread): WorldThread[] => {
+    const id = optionalString(thread.id)?.trim();
+    const kind = THREAD_KINDS.find((value) => value === thread.kind);
+    if (!id || !kind || typeof thread.truth !== "string") return [];
+    return [{
+      id,
+      title: optionalString(thread.title) ?? "",
+      kind,
+      truth: thread.truth,
+      minTurn: optionalTurn(thread.minTurn),
+      surfaceClues: objectList(thread.surfaceClues).flatMap((clue) => {
+        const clueId = optionalString(clue.id)?.trim();
+        return clueId && typeof clue.text === "string" ? [{
+          id: clueId,
+          text: clue.text,
+          triggerKeys: Array.isArray(clue.triggerKeys) ? textList(clue.triggerKeys) : undefined,
+        }] : [];
+      }),
+    }];
+  });
+
+  return {
+    version: 1,
+    title: optionalString(raw.title) ?? "",
+    world: {
+      compass: optionalString(world.compass) ?? "",
+      visiblePremise: optionalString(world.visiblePremise) ?? "",
+      playerStartingState: optionalString(world.playerStartingState),
+      weatherAndAtmosphere: optionalString(world.weatherAndAtmosphere),
+      locationNames: textList(world.locationNames),
+    },
+    worldLorebook: sanitizeLorebook(raw.worldLorebook),
+    rules: {
+      toneAndSpeech: textList(rules.toneAndSpeech),
+      pacingAndReveal: textList(rules.pacingAndReveal),
+      safetyAndRealism: textList(rules.safetyAndRealism),
+      romanceRules: Array.isArray(rules.romanceRules) ? textList(rules.romanceRules) : undefined,
+      nonLinearityRules: Array.isArray(rules.nonLinearityRules) ? textList(rules.nonLinearityRules) : undefined,
+      overrideDefaultPacing: optionalBoolean(rules.overrideDefaultPacing),
+    },
+    knowledgeFacts,
+    worldThreads,
+    recommendedSettings: settings && {
+      mysteryMode: optionalBoolean(settings.mysteryMode),
+      hideNarrativeMeta: optionalBoolean(settings.hideNarrativeMeta),
+      liveScene: optionalBoolean(settings.liveScene),
+      strictPresenceFilter: optionalBoolean(settings.strictPresenceFilter),
+      realisticPacing: optionalBoolean(settings.realisticPacing),
+      suspenseMode: optionalBoolean(settings.suspenseMode),
+    },
+  };
+}
+
+function sanitizeFactState(raw: unknown): ChatSession["factState"] {
+  if (!isRecord(raw)) return undefined;
+  const entries = Object.entries(raw).flatMap(([key, value]): [string, KnowledgeFactRuntimeState][] => {
+    const id = key.trim();
+    if (!id || !isRecord(value)) return [];
+    const { status } = value;
+    if (status !== "hidden" && status !== "partially_surfaced" && status !== "revealed") return [];
+    return [[id, {
+      knownByIds: sanitizeCharacterIds(value.knownByIds),
+      status,
+      updatedAt: optionalNumber(value.updatedAt),
+    }]];
+  });
+  return Object.fromEntries(entries);
+}
+
+export function sanitizeScenarioTemplate(raw: unknown): ScenarioTemplate | undefined {
+  if (!isRecord(raw) || (raw.mode !== "single" && raw.mode !== "group")) return undefined;
+  const bible = sanitizeScenarioBible(raw.bible);
+  if (!bible) return undefined;
+  const now = Date.now();
+  const source = isRecord(raw.rawSource) ? raw.rawSource : undefined;
+
+  return {
+    id: optionalString(raw.id)?.trim() || newId(),
+    title: optionalString(raw.title) ?? bible.title,
+    tagline: optionalString(raw.tagline),
+    genre: optionalString(raw.genre),
+    tags: Array.isArray(raw.tags) ? textList(raw.tags) : undefined,
+    mode: raw.mode,
+    safeSummary: optionalString(raw.safeSummary) ?? "",
+    opening: optionalString(raw.opening) ?? "",
+    cast: objectList(raw.cast).flatMap((member) => {
+      const key = optionalString(member.key)?.trim();
+      if (!key || !isRecord(member.character)) return [];
+      return [{ key, character: sanitizeCharacterDraft(member.character) }];
+    }),
+    relations: objectList(raw.relations).flatMap((relation) => {
+      const fromKey = optionalString(relation.fromKey)?.trim();
+      if (!fromKey || typeof relation.text !== "string" || !relation.text.trim()) return [];
+      return [{
+        fromKey,
+        toKey: optionalString(relation.toKey)?.trim() || undefined,
+        text: relation.text,
+        visibility: sanitizeRelationVisibility(relation.visibility),
+      }];
+    }),
+    bible,
+    rawSource: source && typeof source.text === "string" && typeof source.sourceHash === "string"
+      ? {
+          filename: optionalString(source.filename),
+          sourceHash: source.sourceHash,
+          text: source.text,
+          importedAt: finiteNumber(source.importedAt, now),
+        }
+      : undefined,
+    createdAt: finiteNumber(raw.createdAt, now),
+    updatedAt: finiteNumber(raw.updatedAt, now),
+  };
+}
+
+function sanitizeChronicleEntries(raw: unknown): ChronicleEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const entries = new Map<string, ChronicleEntry>();
+  for (const entry of raw) {
+    if (!isRecord(entry) || typeof entry.text !== "string" || !entry.text.trim()) continue;
+    const id = optionalString(entry.id)?.trim() || newId();
+    if (entries.has(id)) continue;
+    entries.set(id, {
+      id,
+      text: entry.text.trim(),
+      presentCharacterIds: entry.presentCharacterIds === undefined
+        ? undefined
+        : sanitizeCharacterIds(entry.presentCharacterIds),
+      fromMessageId: optionalString(entry.fromMessageId)?.trim() || undefined,
+      toMessageId: optionalString(entry.toMessageId)?.trim() || undefined,
+      createdAt: finiteNumber(entry.createdAt, Date.now()),
+    });
+  }
+  return [...entries.values()];
 }
 
 export function sanitizeSession(raw: Partial<ChatSession>): ChatSession {
@@ -704,6 +930,12 @@ export function sanitizeSession(raw: Partial<ChatSession>): ChatSession {
 
   return {
     id: typeof raw?.id === "string" && raw.id.trim() ? raw.id : newId(),
+    scenarioId: optionalString(raw?.scenarioId)?.trim() || undefined,
+    scenarioBible: sanitizeScenarioBible(raw?.scenarioBible),
+    factState: sanitizeFactState(raw?.factState),
+    firedClueIds: Array.isArray(raw?.firedClueIds) ? sanitizeCharacterIds(raw.firedClueIds) : undefined,
+    lastWorldClueTurn: optionalTurn(raw?.lastWorldClueTurn),
+    strictPresenceFilter: optionalBoolean(raw?.strictPresenceFilter),
     characterId: typeof raw?.characterId === "string" ? raw.characterId : "",
     personaId: typeof raw?.personaId === "string" ? raw.personaId : undefined,
     characterIds: castIds,
@@ -735,6 +967,7 @@ export function sanitizeSession(raw: Partial<ChatSession>): ChatSession {
     ),
     title: typeof raw?.title === "string" && raw.title.trim() ? raw.title : "Новая ветка",
     summary: typeof raw?.summary === "string" ? raw.summary : "",
+    chronicleEntries: sanitizeChronicleEntries(raw?.chronicleEntries),
     storyLog: sanitizeStoryLog(raw?.storyLog),
     directorNotes: typeof raw?.directorNotes === "string" ? raw.directorNotes : "",
     wallpaperUrl: typeof raw?.wallpaperUrl === "string" ? raw.wallpaperUrl : undefined,
@@ -905,6 +1138,7 @@ export interface BackupBundle {
   sessions: ChatSession[];
   messages: Message[];
   kv: KVRecord[];
+  scenarios?: ScenarioTemplate[];
   /** API-ключи, зашифрованные паролем. Нет пароля при экспорте — нет и поля. */
   secrets?: EncryptedSecrets;
 }
@@ -976,12 +1210,16 @@ function applySecrets(kv: KVRecord[], secrets: BackupSecrets): KVRecord[] {
 export async function exportBackup(
   options: { passphrase?: string } = {}
 ): Promise<BackupBundle> {
-  const [characters, sessions, messages, rawKv] = await Promise.all([
-    db.characters.toArray(),
-    db.sessions.toArray(),
-    db.messages.toArray(),
-    db.kv.toArray(),
-  ]);
+  const [characters, sessions, messages, rawKv, scenarios] = await db.transaction(
+    "r", [db.characters, db.sessions, db.messages, db.kv, db.scenarios], () =>
+      Promise.all([
+        db.characters.toArray(),
+        db.sessions.toArray(),
+        db.messages.toArray(),
+        db.kv.toArray(),
+        db.scenarios.toArray(),
+      ])
+  );
 
   const { kv, secrets } = splitSecrets(rawKv);
   const hasSecrets = Boolean(secrets.apiKey) || Object.keys(secrets.presets).length > 0;
@@ -994,6 +1232,7 @@ export async function exportBackup(
     sessions,
     messages,
     kv,
+    scenarios,
   };
 
   if (options.passphrase && hasSecrets) {
@@ -1024,38 +1263,53 @@ export async function importBackup(
   const sanitizedMessages = rawBundle.messages.map(sanitizeMessage);
   const sanitizedSessions = rawBundle.sessions
     .map(sanitizeSession)
-    .map((session: ChatSession) =>
-      sanitizeParticipantMemoryPointers(
-        session,
-        sanitizedMessages.filter((message: Message) => message.sessionId === session.id)
-      )
-    );
+    .map((session: ChatSession) => {
+      const messages = sanitizedMessages.filter((message: Message) => message.sessionId === session.id);
+      const restored = sanitizeParticipantMemoryPointers(session, messages);
+      if (!restored.chronicleEntries?.length) return restored;
+      const entries = chronicleThroughMessages(restored.chronicleEntries, messages);
+      return entries.length === restored.chronicleEntries.length
+        ? restored
+        : { ...restored, chronicleEntries: entries, summary: joinChronicleEntries(entries) };
+    });
+  const scenarios: unknown = rawBundle.scenarios;
+  if (scenarios !== undefined && !Array.isArray(scenarios)) {
+    throw new Error("Файл бэкапа повреждён: ожидался список сценариев.");
+  }
+  const sanitizedScenarios = (scenarios ?? []).map((raw: unknown) => {
+    const scenario = sanitizeScenarioTemplate(raw);
+    if (!scenario) throw new Error("Файл бэкапа содержит сценарий с неподдерживаемой структурой.");
+    return scenario;
+  });
   const bundleKv: KVRecord[] = Array.isArray(rawBundle.kv) ? rawBundle.kv : [];
   const localSecrets = splitSecrets(await db.kv.toArray()).secrets;
   const sanitizedKv = applySecrets(bundleKv, options.secrets ?? localSecrets);
 
-  await db.transaction("rw", db.characters, db.sessions, db.messages, db.kv, async () => {
+  await db.transaction("rw", [db.characters, db.sessions, db.messages, db.kv, db.scenarios], async () => {
     await Promise.all([
       db.characters.clear(),
       db.sessions.clear(),
       db.messages.clear(),
       db.kv.clear(),
+      db.scenarios.clear(),
     ]);
 
     if (sanitizedCharacters.length > 0) await db.characters.bulkAdd(sanitizedCharacters);
     if (sanitizedSessions.length > 0) await db.sessions.bulkAdd(sanitizedSessions);
     if (sanitizedMessages.length > 0) await db.messages.bulkAdd(sanitizedMessages);
     if (sanitizedKv.length > 0) await db.kv.bulkAdd(sanitizedKv);
+    if (sanitizedScenarios.length > 0) await db.scenarios.bulkAdd(sanitizedScenarios);
   });
 }
 
 export async function wipeAllData(): Promise<void> {
-  await db.transaction("rw", db.characters, db.sessions, db.messages, db.kv, async () => {
+  await db.transaction("rw", [db.characters, db.sessions, db.messages, db.kv, db.scenarios], async () => {
     await Promise.all([
       db.characters.clear(),
       db.sessions.clear(),
       db.messages.clear(),
       db.kv.clear(),
+      db.scenarios.clear(),
     ]);
   });
 }

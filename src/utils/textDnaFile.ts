@@ -1,21 +1,21 @@
-/** Безопасная проверка файла для Text DNA: принимаем только расширение .txt. */
+/** Text DNA читает обычный текст и Markdown как исходный текст. */
 export function isTextDnaTextFile(file: File | null | undefined): file is File {
   if (!file || typeof file.name !== "string") return false;
-  return file.name.trim().toLocaleLowerCase().endsWith(".txt");
+  return /\.(txt|md)$/i.test(file.name.trim());
 }
 
 /**
- * Читает весь TXT без обрезания. MIME у drag-and-drop может быть пустым,
+ * Читает весь файл без обрезания. MIME у drag-and-drop может быть пустым,
  * поэтому решение принимает расширение, а не недостоверный content type.
  */
 export async function readTextDnaFile(file: File): Promise<string> {
   if (!isTextDnaTextFile(file)) {
-    throw new Error("Text DNA принимает только файлы с расширением .txt.");
+    throw new Error("Text DNA принимает только файлы с расширением .txt или .md.");
   }
   try {
     return await file.text();
   } catch {
-    throw new Error("Не удалось прочитать TXT-файл. Проверьте файл и попробуйте ещё раз.");
+    throw new Error("Не удалось прочитать текстовый файл. Проверьте его и попробуйте ещё раз.");
   }
 }
 

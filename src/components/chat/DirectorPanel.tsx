@@ -55,6 +55,7 @@ import {
   mysteryModePatch,
 } from "../../services/mysteryMode";
 import { isNarrativeMetaHidden } from "../../services/narrativePov";
+import { speakerKnowsFact } from "../../services/scenarioProjector";
 import type { SummaryRefreshResult } from "../../services/memoryEngine";
 import { journalAlias } from "../../services/secretChannel";
 import type { SecretEntry } from "../../types";
@@ -258,6 +259,91 @@ interface SettingSwitchProps {
   icon: typeof Zap;
   warning?: boolean;
   disabled?: boolean;
+}
+
+export function ScenarioLayers({
+  session,
+  participants,
+  onApplyScenePatch,
+  disabled,
+}: {
+  session: ChatSession;
+  participants: Character[];
+  onApplyScenePatch?: Props["onApplyScenePatch"];
+  disabled: boolean;
+}) {
+  const bible = session.scenarioBible;
+  if (!bible) return null;
+
+  const surfaced = bible.knowledgeFacts.filter(({ id }) => {
+    const status = session.factState?.[id]?.status;
+    return status === "revealed" || status === "partially_surfaced";
+  }).length;
+  const totals = `Слои сценария: ${bible.knowledgeFacts.length - surfaced} скрытых / ${surfaced} раскрытых`;
+  if (session.mysteryMode) {
+    return <p className="text-sm font-semibold text-content">{totals}</p>;
+  }
+
+  const fired = new Set(session.firedClueIds);
+  const observers = [...participants.map(({ id, name }) => ({ id, name })), { id: "player", name: "Игрок" }];
+  return (
+    <section className="space-y-3">
+      <h3 className="text-sm font-semibold text-content">{totals}</h3>
+      {bible.knowledgeFacts.map((fact) => (
+        <details key={fact.id} className="rounded-2xl border border-white/[0.08] bg-surface-2 p-3 text-xs">
+          <summary className="cursor-pointer font-semibold text-content">
+            {fact.id} · {{
+              hidden: "скрыт",
+              partially_surfaced: "частично раскрыт",
+              revealed: "раскрыт",
+            }[session.factState?.[fact.id]?.status ?? "hidden"]}
+          </summary>
+          <p className="mt-2 whitespace-pre-wrap text-content">{fact.truth}</p>
+          {fact.observableClue && <p className="mt-1 text-content-secondary">Наблюдаемый признак · {fact.observableClue}</p>}
+          {fact.revealCondition && <p className="mt-1 text-content-secondary">Условие раскрытия · {fact.revealCondition}</p>}
+          {!!fact.triggerKeys?.length && <p className="mt-1 text-content-secondary">Ключи · {fact.triggerKeys.join(", ")}</p>}
+          <ul className="mt-2 divide-y divide-white/[0.06]">
+            {observers.map(({ id, name }) => {
+              const isHolder = fact.holderIds.includes(id);
+              const knows = speakerKnowsFact(fact, session.factState, id);
+              return (
+                <li key={id} className="flex items-center justify-between gap-2 py-1.5 text-content-secondary">
+                  <span>{name}{isHolder ? " · знает изначально" : !knows && fact.hiddenFromIds.includes(id) ? " · без намёка" : ""}</span>
+                  <Switch
+                    checked={knows}
+                    disabled={disabled || isHolder || !onApplyScenePatch}
+                    label={`Знание ${fact.id} · ${name}`}
+                    onChange={(known) => void onApplyScenePatch?.({
+                      ...(known
+                        ? { factStatePatch: { [fact.id]: { knownByIds: [id] } } }
+                        : { factStateForgetPatch: { [fact.id]: [id] } }),
+                      sourceKind: "user_turn",
+                      sourceSnapshotAt: Date.now(),
+                    })}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      ))}
+      {bible.worldThreads.length > 0 && (
+        <div className="space-y-2 border-t border-white/[0.08] pt-3">
+          <h4 className="text-xs font-semibold text-content">Линии мира</h4>
+          <ul className="space-y-1.5 text-xs text-content-secondary">
+            {bible.worldThreads.map((thread) => (
+              <li key={thread.id} className="flex items-baseline justify-between gap-2">
+                <span>{thread.title}</span>
+                <span className="shrink-0 tabular-nums">
+                  {thread.surfaceClues.filter(({ id }) => fired.has(id)).length} / {thread.surfaceClues.length} проявлений
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
 }
 
 function SettingSwitch({
@@ -1532,6 +1618,21 @@ export function DirectorPanel({
                     </label>
                   )}
 
+                  {participantCharacters.length > 0 && onApplyScenePatch && (
+                    <SettingSwitch
+                      label="Строгое присутствие"
+                      description="В историю хода героя попадают только реплики, которые он мог видеть или слышать."
+                      checked={session.strictPresenceFilter === true}
+                      disabled={sending}
+                      onToggle={() => void onApplyScenePatch({
+                        settingsPatch: { strictPresenceFilter: session.strictPresenceFilter !== true },
+                        sourceKind: "user_turn",
+                        sourceSnapshotAt: Date.now(),
+                      })}
+                      icon={EyeOff}
+                    />
+                  )}
+
                   {participantCharacters.some((item) => !isPresent(item.id)) && (
                   <p className="mt-2 text-[11px] leading-relaxed text-content-muted">
                     За кадром персонаж продолжает жить независимо от того, кто сейчас
@@ -1967,6 +2068,12 @@ export function DirectorPanel({
 
           {tab === "memory" && (
             <div className={TAB_BODY}>
+              <ScenarioLayers
+                session={session}
+                participants={memoryCharacters}
+                onApplyScenePatch={onApplyScenePatch}
+                disabled={sending}
+              />
               {/* Секция: Сюжетный синопсис */}
               <section className="border-t border-white/[0.08] pt-5 sm:pt-6">
                 <div className="mb-2 flex items-center justify-between">

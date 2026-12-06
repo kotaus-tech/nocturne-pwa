@@ -23,6 +23,7 @@ import { ResizableColumn } from "./components/layout/ResizableColumn";
 import { HomePage } from "./components/home/HomePage";
 import { ChatsPage } from "./components/chats/ChatsPage";
 import { CharactersPage } from "./components/characters/CharactersPage";
+import { ScenariosPage } from "./components/scenarios/ScenariosPage";
 import { SettingsPage } from "./components/settings/SettingsPage";
 import { PersonaPage } from "./components/profile/PersonaPage";
 import { MemoryPage } from "./components/knowledge/MemoryPage";
@@ -40,6 +41,7 @@ import { requestPersistentStorage } from "./services/storage";
 import { cn } from "./utils/cn";
 import type { CreateIntent, CreateKind } from "./components/characters/createIntent";
 import { DESKTOP_QUERY, useMediaQuery } from "./utils/useMediaQuery";
+import { isCatalogCharacter } from "./utils/scenarioActions";
 
 const SUB_SCREENS: TabKey[] = ["memory", "diary", "lore", "studio"];
 
@@ -53,10 +55,10 @@ export default function App() {
   const isDesktop = useMediaQuery(DESKTOP_QUERY);
   const [initError, setInitError] = useState<string | null>(null);
   // Статистика базы для бейджей сайдбара
-  const charactersCount = useLiveQuery(() => db.characters.count(), []);
+  const charactersCount = useLiveQuery(() => db.characters.filter(isCatalogCharacter).count(), []);
   const sessionsCount = useLiveQuery(() => db.sessions.count(), []);
   const favoritesCount = useLiveQuery(
-    () => db.characters.filter((c) => !!c.isFavorite).count(),
+    () => db.characters.filter((c) => isCatalogCharacter(c) && !!c.isFavorite).count(),
     []
   );
 
@@ -261,6 +263,7 @@ export default function App() {
               count: charactersCount,
               active: tab === "characters" && !favoritesOnly,
             })}
+            {sidebarItem("scenarios", "Сценарии", BookOpen)}
             {sidebarItem("characters", "Избранное", Heart, {
               count: favoritesCount,
               active: tab === "characters" && favoritesOnly,
@@ -367,6 +370,7 @@ export default function App() {
             )}
 
             {tab === "chats" && <ChatsPage onOpenSession={openSession} />}
+            {tab === "scenarios" && <ScenariosPage onOpenSession={openSession} />}
 
             {tab === "characters" && (
               <CharactersPage

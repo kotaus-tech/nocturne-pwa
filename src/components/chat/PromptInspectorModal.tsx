@@ -2,19 +2,20 @@ import { useState, useMemo } from "react";
 import { Check, Copy, Info } from "lucide-react";
 import { Modal } from "../common/Modal";
 import { characterView } from "../../services/secretChannel";
-import { MysteryPlaceholder } from "../common/MysteryPlaceholder";
 import type { Character, ChatSession, Message, UserProfile, ApiConfig } from "../../types";
+import { buildPromptParts, composeTurnTail } from "../../services/promptBuilder";
+import { isLocalEndpoint, messagesToTurns, type LlmUsageStats } from "../../services/apiClient";
+import { estimateTokens, fitHistoryToContext } from "../../services/contextWindow";
 import {
-  buildPromptParts,
-  composeTurnTail,
-} from "../../services/promptBuilder";
-import { isLocalEndpoint, messagesToTurns } from "../../services/apiClient";
-import {
+  buildAssistantLabeler,
   buildCharacterIndex,
   getParticipantMemory,
   isRemoteThreadMessage,
+  projectSceneHistory,
+  resolveSpeakerName,
   statsForCharacter,
 } from "../../services/groupScene";
+import { isPlayerOocMessage } from "../../services/turnDirectives";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { cn } from "../../utils/cn";
 
@@ -26,23 +27,51 @@ interface PromptInspectorModalProps {
   userProfile: UserProfile;
   apiConfig: ApiConfig;
   contextMessages: Message[];
+  chronicleHistory?: Message[];
+  currentTurnIndex?: number;
   lastAssistantMessage?: Message;
-  /** Групповая сцена: все участники (первый — основной персонаж ветки). */
   participants?: Character[];
-  /** Групповая сцена: кто сейчас за кадром — блок присутствия в промпте. */
   absent?: { character: Character; reason?: string }[];
-  /** Кто отвечал в последнем запросе — для него и показывается промпт. */
   speakerId?: string;
+  lastUsage?: LlmUsageStats;
 }
 
 type TabKey = "overview" | "system" | "turns" | "raw";
 
-function estimateTokens(text: string): number {
-  if (!text) return 0;
-  // Калибровка токенизатора: в среднем 3.2 символа на токен для русского и 4.0 для латиницы
-  const cyrillicCount = (text.match(/[а-яА-ЯёЁ]/g) || []).length;
-  const ratio = cyrillicCount > text.length * 0.4 ? 3.1 : 3.8;
-  return Math.ceil(text.length / ratio);
+function formatTokens(count: number | undefined): string {
+  return count === undefined ? "—" : count.toLocaleString("ru-RU");
+}
+
+function PromptTokenSummary({
+  rows,
+  usage,
+}: {
+  rows: { label: string; tokens: number }[];
+  usage?: LlmUsageStats;
+}) {
+  const cachePercent = usage?.cachedTokens !== undefined && usage.promptTokens && usage.promptTokens > 0
+    ? ` (${(usage.cachedTokens / usage.promptTokens).toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1 })})`
+    : "";
+
+  return (
+    <section className="glass-card space-y-3 p-3.5">
+      <h3 className="text-sm font-semibold text-content">Оценка токенов</h3>
+      <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
+        {rows.map(({ label, tokens }) => (
+          <div key={label} className="flex items-baseline justify-between gap-2 text-[13px]">
+            <dt className="text-content-secondary">{label}</dt>
+            <dd className="font-semibold tabular-nums text-content">~{formatTokens(tokens)}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="border-t border-glass-border pt-2.5 text-xs leading-relaxed tabular-nums text-content-secondary">
+        {usage
+          ? <>Факт API: вход {formatTokens(usage.promptTokens)} ток. · из кэша {formatTokens(usage.cachedTokens)} ток.{cachePercent} · ответ {formatTokens(usage.completionTokens)} ток.
+            {usage.cacheWriteTokens !== undefined && <> · записано в кэш {formatTokens(usage.cacheWriteTokens)} ток.</>}</>
+          : "Статистика API для последнего ответа недоступна."}
+      </p>
+    </section>
+  );
 }
 
 export function PromptInspectorModal({
@@ -53,175 +82,102 @@ export function PromptInspectorModal({
   userProfile,
   apiConfig,
   contextMessages,
+  chronicleHistory,
+  currentTurnIndex,
   lastAssistantMessage,
   participants,
   absent,
   speakerId,
+  lastUsage,
 }: PromptInspectorModalProps) {
-  // Инспектор показывает ровно то, что уходит персонажам: без тайных действий.
-  const characterMessages = useMemo(() => characterView(contextMessages), [contextMessages]);
   const [activeTab, setActiveTab] = useState<TabKey>("overview");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const isLocal = isLocalEndpoint(apiConfig.baseUrl);
-
-  const roster = participants && participants.length > 1 ? participants : null;
-  const activeSpeaker =
-    (roster && speakerId && roster.find((item) => item.id === speakerId)) ||
-    (roster && roster.find((item) => item.id === character.id)) ||
-    character;
-  const othersKey = roster
-    ? roster
-        .filter((item) => item.id !== activeSpeaker.id)
-        .map((item) => item.id)
-        .join(",")
-    : "";
-
-  const others = useMemo(
-    () => roster?.filter((item) => item.id !== activeSpeaker.id) ?? [],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [othersKey, roster]
-  );
-
-  const speakerStats = useMemo(() => {
-    if (!roster) return undefined;
-
-    return statsForCharacter(
-      session,
-      activeSpeaker.id,
-      buildCharacterIndex(roster)
-    );
-  }, [roster, session, activeSpeaker.id]);
-
-  // Сборка запроса так же, как в ChatView: стабильный префикс, история и
-  // эфемерный хвост хода после неё. Хвост не сохраняется в истории.
-  const promptParts = useMemo(() => {
+  const isGroup = (participants?.length ?? 0) > 1;
+  const { promptParts, historyTurns, tailText } = useMemo(() => {
+    const roster = participants ?? [character];
+    const activeSpeaker = roster.find((item) => item.id === speakerId) ?? character;
+    const index = buildCharacterIndex(roster);
     const absentIds = new Set((absent ?? []).map((item) => item.character.id));
-    const presentList = (participants ?? [character]).filter(
-      (item) => !absentIds.has(item.id)
+    const presentList = roster.filter((item) => !absentIds.has(item.id));
+    const sceneMessages = characterView(contextMessages).filter(
+      (message) => !isRemoteThreadMessage(message, roster, presentList)
     );
-    // Дистанционные ответы отсутствующих не попадают в основную сцену.
-    const sceneMessages = characterMessages.filter(
-      (message) => !isRemoteThreadMessage(message, participants ?? [character], presentList)
+    const sceneHistory = projectSceneHistory(
+      sceneMessages, activeSpeaker.id, isGroup && session.strictPresenceFilter === true
     );
-
-    const memory = getParticipantMemory(session, activeSpeaker.id);
-
-    return buildPromptParts(
+    const parts = buildPromptParts(
       activeSpeaker,
       session,
       userProfile,
-      sceneMessages,
+      sceneHistory.visibleMessages,
       isLocal,
-      others.length > 0
+      isGroup
         ? {
-            others,
-            currentStats: speakerStats,
+            others: presentList.filter((item) => item.id !== activeSpeaker.id),
+            currentStats: statsForCharacter(session, activeSpeaker.id, index),
             absent,
             relations: session.relations,
-            personalMemory: {
-              privateNotes: memory.privateNotes,
-              intention: memory.intention,
-            },
+            chronicleHistory,
+            personalMemory: getParticipantMemory(session, activeSpeaker.id),
           }
-        : undefined
+        : undefined,
+      isPlayerOocMessage(sceneHistory.history.at(-1)),
+      currentTurnIndex
     );
+    const labeler = isGroup ? buildAssistantLabeler(
+      (message) => resolveSpeakerName(message, character, index, userProfile.name)
+    ) : undefined;
+    const tail = composeTurnTail(parts.turnContext);
+    const history = fitHistoryToContext(messagesToTurns(sceneHistory.history, labeler, { hidePendingFate: true }), {
+      system: parts.system,
+      tail,
+      isLocal,
+      numCtx: apiConfig.localNumCtx,
+      maxTokens: apiConfig.maxTokens,
+    });
+    return { promptParts: parts, historyTurns: history, tailText: tail };
   }, [
-    activeSpeaker,
-    session,
-    userProfile,
-    characterMessages,
-    isLocal,
-    others,
-    absent,
-    speakerStats,
-    participants,
-    character,
+    session, userProfile, contextMessages, isLocal, isGroup, absent, participants,
+    character, speakerId, apiConfig.localNumCtx, apiConfig.maxTokens, currentTurnIndex, chronicleHistory,
   ]);
 
   const systemPrompt = promptParts.system;
+  const systemTokens = estimateTokens(systemPrompt);
+  const historyTokens = historyTurns.reduce((total, turn) => total + estimateTokens(turn.content), 0);
+  const tailTokens = estimateTokens(tailText);
+  const { sectionChars } = promptParts;
+  const systemCharacter = Math.floor(systemTokens * sectionChars.systemCharacter / Math.max(1, systemPrompt.length));
+  const turnCharacter = Math.floor(tailTokens * sectionChars.turnCharacterAndKnowledge / Math.max(1, tailText.length));
+  const lorebook = Math.floor(tailTokens * sectionChars.lorebook / Math.max(1, tailText.length));
+  const tokenRows = [
+    { label: "Общий system (кэш)", tokens: systemTokens - systemCharacter },
+    { label: "История (кэш)", tokens: historyTokens },
+    { label: "Персонаж и знания", tokens: systemCharacter + turnCharacter },
+    { label: "Лорбук", tokens: lorebook },
+    { label: "Хвост хода", tokens: tailTokens - turnCharacter - lorebook },
+    { label: "Итого вход", tokens: systemTokens + historyTokens + tailTokens },
+  ];
 
-  // Сборка массива реплик turns (история окна)
-  const historyTurns = useMemo(() => {
-    const options = { hidePendingFate: true };
-    if (!roster) return messagesToTurns(characterMessages, undefined, options);
+  if (session.mysteryMode) {
+    return (
+      <Modal open={open} onClose={onClose} title="Инспектор токенов" size="md">
+        <PromptTokenSummary rows={tokenRows} usage={lastUsage} />
+      </Modal>
+    );
+  }
 
-    const namesById = new Map(roster.map((item) => [item.id, item.name]));
-
-    return messagesToTurns(characterMessages, (message) => {
-      const authorId = message.characterId ?? character.id;
-      if (authorId === activeSpeaker.id) return undefined;
-      return namesById.get(authorId) || message.characterName;
-    }, options);
-  }, [characterMessages, roster, activeSpeaker.id, character.id]);
-
-  // Хвост хода: контекст без директивы. Директива продолжения/инициативы и
-  // подсказка адресата добавляются только к конкретному ручному запросу.
-  const tailText = useMemo(
-    () => composeTurnTail(promptParts.turnContext),
-    [promptParts.turnContext]
-  );
-
-  const turns = useMemo(
-    () =>
-      tailText ? [...historyTurns, { role: "user" as const, content: tailText }] : historyTurns,
-    [historyTurns, tailText]
-  );
-
-  // Расчёт метрик токенов
-  const systemTokens = useMemo(() => estimateTokens(systemPrompt), [systemPrompt]);
-
-  const historyText = useMemo(() => {
-    return historyTurns.map((t) => `${t.role}: ${t.content}`).join("\n\n");
-  }, [historyTurns]);
-
-  const historyTokens = useMemo(() => estimateTokens(historyText), [historyText]);
-
-  const tailTokens = useMemo(() => estimateTokens(tailText), [tailText]);
-
-  const turnsText = useMemo(() => {
-    return turns.map((t) => `${t.role}: ${t.content}`).join("\n\n");
-  }, [turns]);
-
-  const turnsTokens = historyTokens + tailTokens;
-
-  const inputTokensTotal = systemTokens + turnsTokens;
-
-  const outputText = lastAssistantMessage
-    ? lastAssistantMessage.swipes[lastAssistantMessage.currentSwipeIndex] || ""
-    : "";
-
-  const outputTokens = useMemo(() => estimateTokens(outputText), [outputText]);
+  const turns = tailText ? [...historyTurns, { role: "user" as const, content: tailText }] : historyTurns;
+  const turnsText = turns.map((turn) => `${turn.role}: ${turn.content}`).join("\n\n");
+  const outputText = lastAssistantMessage?.swipes[lastAssistantMessage.currentSwipeIndex] ?? "";
+  const outputTokens = estimateTokens(outputText);
 
   const handleCopy = async (text: string, key: string) => {
     await copyTextToClipboard(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
   };
-
-  // Режим тайны: инспектор целиком скрыт (в нём мысли, намерения, память).
-  if (session.mysteryMode) {
-    return (
-      <Modal open={open} onClose={onClose} title="Инспектор скрыт" size="md">
-        <div className="space-y-4">
-          <MysteryPlaceholder lines={3} />
-          <p className="text-xs leading-relaxed text-content-secondary">
-            Инспектор показывает полный запрос к модели и скрыт режимом тайны.
-            Выключите режим тайны в режиссёре, чтобы его открыть. Сам запрос при
-            этом не меняется.
-          </p>
-        </div>
-      </Modal>
-    );
-  }
-
-  const parts = [
-    { label: "Системный", tokens: systemTokens, color: "var(--accent-primary)" },
-    { label: "История", tokens: historyTokens, color: "var(--info)" },
-    { label: "Контекст хода", tokens: tailTokens, color: "var(--warning)" },
-    { label: "Ответ", tokens: outputTokens, color: "var(--success)" },
-  ];
-  const partsTotal = Math.max(1, parts.reduce((sum, part) => sum + part.tokens, 0));
 
   const tabs: { key: TabKey; label: string }[] = [
     { key: "overview", label: "Параметры" },
@@ -253,34 +209,7 @@ export function PromptInspectorModal({
   return (
     <Modal open={open} onClose={onClose} title="Инспектор контекста" size="lg" variant="fullscreen">
       <div className="space-y-4">
-        <section className="glass-card space-y-3 p-3.5">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="text-[28px] font-bold tabular-nums text-content">~{inputTokensTotal.toLocaleString("ru-RU")}</span>
-            <span className="text-sm text-content-secondary">ток. в запросе</span>
-            <span className="ml-auto text-xs tabular-nums text-content-muted">
-              {(systemPrompt.length + turnsText.length).toLocaleString("ru-RU")} симв.
-            </span>
-          </div>
-          <div aria-hidden="true" className="flex h-2.5 gap-0.5 overflow-hidden rounded-full">
-            {parts.map((part) =>
-              part.tokens > 0 ? (
-                <span key={part.label} style={{ width: `${(part.tokens / partsTotal) * 100}%`, background: part.color }} />
-              ) : null
-            )}
-          </div>
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
-            {parts.map((part) => (
-              <div key={part.label} className="flex items-center gap-2 text-[13px]">
-                <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ background: part.color }} />
-                <dt className="flex-1 text-zinc-300">{part.label}</dt>
-                <dd className="tabular-nums text-content-secondary">~{part.tokens.toLocaleString("ru-RU")}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="text-xs text-content-muted">
-            Системный префикс кэшируется · реплик в окне: {historyTurns.length}
-          </p>
-        </section>
+        <PromptTokenSummary rows={tokenRows} usage={lastUsage} />
 
         <div
           role="tablist"
@@ -322,13 +251,9 @@ export function PromptInspectorModal({
               </summary>
               <div className="space-y-2 pb-3.5 text-[13px] leading-relaxed text-content-secondary">
                 <p>
-                  Системный префикс (правила, паспорта, синопсис) и история при ступенчатом окне совпадают побайтно
-                  между ходами, поэтому провайдер с автоматическим кэшем может их переиспользовать. Изменчивый контекст
-                  хода (шкалы, лор, заметки режиссёра, мысли, присутствие) идёт отдельным служебным сообщением в конце
-                  запроса и в кэш не попадает.
-                </p>
-                <p>
-                  Каждые 8 сообщений фоновый экстрактор памяти сохраняет важные события в синопсис и дневник персонажа.
+                  Оценка относится к текущему окну истории, а факт API — к последнему ответу.
+                  Ступенчатое окно сохраняет начало истории, а изменчивый контекст хода идёт после неё.
+                  Повторное использование токенов определяет провайдер.
                 </p>
               </div>
             </details>
@@ -339,7 +264,7 @@ export function PromptInspectorModal({
           <div className="space-y-2.5">
             <div className="flex items-center gap-2">
               <span className="flex-1 text-[13px] text-content-secondary">
-                ~{systemTokens.toLocaleString("ru-RU")} ток. · {systemPrompt.length.toLocaleString("ru-RU")} симв.
+                ~{formatTokens(systemTokens)} ток. · {formatTokens(systemPrompt.length)} симв.
               </span>
               {copyButton(systemPrompt, "system")}
             </div>
@@ -353,18 +278,19 @@ export function PromptInspectorModal({
           <div className="space-y-2.5">
             <div className="flex items-center gap-2">
               <span className="flex-1 text-[13px] leading-snug text-content-secondary">
-                Реплик: {historyTurns.length} · ~{historyTokens.toLocaleString("ru-RU")} ток.
-                {tailText ? ` · хвост хода ~${tailTokens.toLocaleString("ru-RU")}, не сохраняется` : ""}
+                Реплик: {historyTurns.length} · ~{formatTokens(historyTokens)} ток.
+                {tailText ? ` · хвост хода ~${formatTokens(tailTokens)} ток.` : ""}
               </span>
               {copyButton(turnsText, "turns")}
             </div>
 
             <div className="max-h-[60vh] space-y-2 overflow-y-auto overscroll-contain">
-              {turns.map((turn, idx) => {
-                const isTail = Boolean(tailText) && idx === turns.length - 1;
+              {turns.map((turn, index) => {
+                const isTail = Boolean(tailText) && index === turns.length - 1;
+                const author = turn.role === "user" ? userProfile.name : isGroup ? "Персонаж" : character.name;
                 return (
                   <div
-                    key={idx}
+                    key={index}
                     className={cn(
                       "rounded-[14px] border p-3 text-[13px] leading-relaxed",
                       isTail
@@ -375,11 +301,7 @@ export function PromptInspectorModal({
                     )}
                   >
                     <div className="mb-1 flex items-center justify-between gap-2 text-xs font-semibold text-content-muted">
-                      <span className="truncate">
-                        {isTail
-                          ? `#${idx + 1} · Хвост хода (служебный, не сохраняется)`
-                          : `#${idx + 1} · ${turn.role === "user" ? userProfile.name : character.name}`}
-                      </span>
+                      <span className="truncate">#{index + 1} · {isTail ? "Хвост хода" : author}</span>
                       <span className="shrink-0 tabular-nums">~{estimateTokens(turn.content)} ток.</span>
                     </div>
                     <p className="whitespace-pre-wrap select-text">{turn.content}</p>

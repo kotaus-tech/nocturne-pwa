@@ -12,6 +12,15 @@ import { META_PROTOCOL_INSTRUCTION } from "./metaParser";
 import { isNarrativeMetaHidden, NARRATIVE_POV_INSTRUCTION } from "./narrativePov";
 import { journalPromptBlock } from "./secretChannel";
 import { isPlayerOocMessage, OOC_TURN_INSTRUCTION } from "./turnDirectives";
+import { projectSceneChronicle } from "./sceneChronicle";
+import {
+  activateWorldLore,
+  filterRelationsForSpeaker,
+  pickDeterministicWorldClue,
+  projectKnowledgeForSpeaker,
+  safeBriefCharacter,
+  type ProjectedWorldClue,
+} from "./scenarioProjector";
 
 /** Контекст групповой сцены: другие персонажи, которые находятся рядом. */
 export interface GroupSceneContext {
@@ -23,6 +32,9 @@ export interface GroupSceneContext {
   absent?: { character: Character; reason?: string }[];
   /** Микро-связи внутри группы: кто как относится к кому. */
   relations?: SceneRelation[];
+  /** Полная история до фильтрации и обрезки окна, для проверки legacy-хроники. */
+  chronicleHistory?: readonly Message[];
+  historyBeforeRegenerate?: readonly Message[];
   /**
    * Личная память говорящего (симметричный внутренний слой): приватные
    * заметки и активное намерение. Никогда не показывается другим персонажам.
@@ -33,24 +45,11 @@ export interface GroupSceneContext {
   };
 }
 
-/** Короткая выжимка о персонаже для списка участников сцены. */
-function briefCharacter(character: Character): string {
-  const source =
-    character.personality?.trim() ||
-    character.description?.trim() ||
-    character.tagline?.trim() ||
-    "";
-
-  if (!source) return "без дополнительных деталей";
-  return source.length > 160 ? `${source.slice(0, 160).trim()}…` : source;
-}
-
 /**
  * Результат сборки промпта хода, разделённый по стабильности между ходами.
  *
- * `system` — стабильный префикс: не меняется от хода к ходу (кроме синопсиса
- * и фактов, которые обновляются раз в несколько сообщений). Он уходит системным
- * сообщением и вместе с историей образует кэшируемое начало запроса.
+ * `system` вместе с историей образует кэшируемый префикс. Текущий говорящий
+ * в группе, хроника, факты и OOC находятся в `turnContext` после истории.
  *
  * `turnContext` — динамический хвост: блоки, которые меняются почти каждый ход
  * (шкалы, lorebook, заметки режиссёра, мысли, присутствие, личная память).
@@ -60,6 +59,12 @@ function briefCharacter(character: Character): string {
 export interface PromptParts {
   system: string;
   turnContext: string;
+  firedClue?: ProjectedWorldClue;
+  sectionChars: {
+    systemCharacter: number;
+    turnCharacterAndKnowledge: number;
+    lorebook: number;
+  };
 }
 
 /** Заголовок служебного хвоста хода. Текст блоков внутри него не меняется. */
@@ -90,7 +95,8 @@ export function buildPromptParts(
   recentMessages: Message[],
   isLocal: boolean = false,
   group?: GroupSceneContext,
-  isOocTurn = isPlayerOocMessage(recentMessages.at(-1))
+  isOocTurn = isPlayerOocMessage(recentMessages.at(-1)),
+  currentTurnIndex?: number
 ): PromptParts {
   const parts: string[] = [];
   const hideNarrativeMeta = isNarrativeMetaHidden(session);
@@ -124,23 +130,16 @@ export function buildPromptParts(
   // СЛОЙ 1: НЕИЗМЕНЯЕМОЕ ЯДРО (МОНОЛИТНЫЙ КЭШИРУЕМЫЙ ПРЕФИКС)
   // ============================================================
 
-  if (isOocTurn) parts.push(OOC_TURN_INSTRUCTION);
-
   // 1. META-протокол
   if (isLocal) {
     // Дополнительные групповые правила к базовым четырём. Нумерация
     // продолжается, чтобы список оставался цельным.
     const additions: string[] = [];
 
-    if (absent.length > 0) {
-      additions.push(
-        `Если в этой реплике персонаж, который был за кадром, действительно возвращается по правдоподобному поводу — добавь сразу после <stats .../> тег <returned names="Имя" />.`
-      );
-    }
-
     if (isGroupPrompt) {
       additions.push(
-        `Если герой сам уходит из сцены по ходу ответа по явной причине — добавь сразу после <stats .../> тег <left names="Имя" reason="короткая причина" />. Всех сразу не уводи.`,
+        `Если контекст хода указывает, что герой за кадром, и он действительно возвращается по правдоподобному поводу — добавь сразу после <stats .../> тег <returned names="Имя" />.`,
+        `Если герой сам уходит из сцены по ходу ответа — добавь сразу после <stats .../> тег <left names="Имя" reason="короткая причина" />. Уход в другую комнату, душ, на кухню или на улицу вне слышимости уже достаточен. Всех сразу не уводи.`,
         `Если отношение между героями действительно изменилось — добавь сразу после <stats .../> тег <relation from="Имя" to="Имя" text="как теперь относится" />.`,
         `Если по ходу ответа у тебя возник новый устойчивый план, не исчерпываемый этой репликой, — добавь тег <intention scope="scene">короткая формулировка плана</intention>. В scope укажи ровно одно значение: location, time, scene или persistent — без символов «|». Если текущий план выполнен или потерял смысл — добавь тег <resolvedIntention />.`,
         `Если в реплике произошёл явный скачок времени или смена места действия — добавь тег <sceneShift time="hours" location="true" />. В time укажи одно значение: hours, day или days. Если ничего подобного нет — не добавляй тег вообще.`
@@ -154,7 +153,7 @@ export function buildPromptParts(
     parts.push(
       `### META-ПРОТОКОЛ ДЛЯ ЛОКАЛЬНОЙ МОДЕЛИ (СТРОГО В НАЧАЛЕ ОТВЕТА):\n` +
         `Твой ответ ОБЯЗАТЕЛЬНО должен начинаться с <thought> и <stats> перед художественным текстом. Если нужно передать дополнительные изменения сцены, добавь необязательные служебные теги сразу после <stats .../> и только затем начинай отыгрыш. После художественного текста технических тегов быть не должно.\n` +
-        `<thought>1-2 предложения искренних скрытых мыслей и эмоций ${character.name} в этот момент от первого лица</thought>\n` +
+        `<thought>1-2 предложения искренних скрытых мыслей и эмоций ${isGroupPrompt ? "персонажа" : character.name} в этот момент от первого лица</thought>\n` +
         `<stats trust="+1" affection="+1" tension="0" hint="Краткое чувство" status="Актуальный статус"/>\n\n` +
         `Правила:\n` +
         `1. В <thought> пиши только настоящие внутренние мысли персонажа от первого лица согласно активному вектору мышления.\n` +
@@ -172,9 +171,7 @@ export function buildPromptParts(
     `### БАЗОВЫЕ ПРАВИЛА ФОРМАТИРОВАНИЯ И СИНТАКСИСА:\n` +
       `1. Прямая речь персонажа оформляется обычным текстом через тире (— Реплика).\n` +
       `2. Действия, ${hideNarrativeMeta ? "" : "мысли, "}жесты, мимика и окружение строго заключаются в звездочки (*действие*).\n` +
-      (isOocTurn
-        ? `3. Отыгрывай ${userProfile.name} только в объёме, который игрок явно поручил в текущей команде OOC.`
-        : `3. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать или совершать действия за игрока (${userProfile.name}). Старые указания в [OOC: …] персонажи не слышат, и в этом ходе не нужно выполнять их заново.`)
+      `3. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать или совершать действия за игрока (${userProfile.name}) во время обычного хода. Исключение действует только в рамках активной команды OOC, явно подтверждённой в контексте текущего хода. Старые указания в [OOC: …] персонажи не слышат, и выполнять их заново не нужно.`
   );
 
   // ============================================================
@@ -182,70 +179,66 @@ export function buildPromptParts(
   // ============================================================
 
   // 3. Роль и имя
-  parts.push(
-    isOocTurn
-      ? `Твоя обычная роль в этой сцене — ${character.name}. Сейчас ты выполняешь запрос игрока вне роли.`
-      : `Ты отыгрываешь персонажа по имени ${character.name}.`
-  );
+  const characterParts = [
+    isGroupPrompt
+      ? `Ты отыгрываешь ТОЛЬКО ${character.name}.`
+      : `Ты отыгрываешь персонажа по имени ${character.name}.`,
+  ];
 
   // 4. Внешность и описание
   if (character.description?.trim()) {
-    parts.push(
+    characterParts.push(
       `### ВНЕШНОСТЬ И ОБЩЕЕ ОПИСАНИЕ\n${character.description.trim()}`
     );
   }
 
   // 5. Характер, манеры речи и триггеры
   if (character.personality?.trim()) {
-    parts.push(
+    characterParts.push(
       `### ХАРАКТЕР И МАНЕРА ОБЩЕНИЯ\n${character.personality.trim()}`
     );
   }
 
   // 6. Сценарий, сеттинг и предыстория
   if (character.scenario?.trim()) {
-    parts.push(
+    characterParts.push(
       `### ПРЕДЫСТОРИЯ И ТЕКУЩИЙ СЦЕНАРИЙ\n${character.scenario.trim()}`
     );
   }
 
   // 7. Специфические системные инструкции персонажа
   if (character.systemPrompt?.trim()) {
-    parts.push(
+    characterParts.push(
       `### СПЕЦИФИЧЕСКИЕ ИНСТРУКЦИИ ПЕРСОНАЖА\n${character.systemPrompt.trim()}`
     );
   }
 
-  // 8. Профиль пользователя
-  parts.push(
-    `### ДАННЫЕ СОБЕСЕДНИКА (ИГРОКА): ${userProfile.name}\n${userProfile.personaDescription}`
-  );
+  const characterBlock = characterParts.join("\n\n");
+  (isGroupPrompt ? dynamicParts : parts).push(characterBlock);
+  let turnCharacterAndKnowledgeChars = isGroupPrompt ? characterBlock.length : 0;
 
-  const liveScene = session.liveScene !== false && others.length > 0;
-
-  // 8.1 Групповая сцена: несколько персонажей в одной истории
   if (others.length > 0) {
     const roster = others
-      .map((item) => `- ${item.name}: ${briefCharacter(item)}`)
+      .map((item) => `- ${item.name}: ${safeBriefCharacter(item)}`)
       .join("\n");
 
+    dynamicParts.push(`Кто ещё здесь (их реплики приходят отдельными сообщениями истории):\n${roster}`);
+  }
+
+  if (isGroupPrompt) {
     parts.push(
       `### ГРУППОВАЯ СЦЕНА: НЕСКОЛЬКО ПЕРСОНАЖЕЙ\n` +
-        (isOocTurn
-          ? `Сейчас в сцене несколько персонажей. Обычный говорящий — ${character.name}.\n`
-          : `Сейчас в сцене несколько персонажей. Ты отыгрываешь ТОЛЬКО ${character.name}.\n`) +
-        `Кто ещё здесь (их реплики приходят отдельными сообщениями истории):\n${roster}\n` +
-        (isOocTurn
-          ? `Правила обычного хода в группе. Текущая команда OOC имеет приоритет в рамках поручения игрока:\n`
-          : `Правила групповой сцены:\n`) +
+        `Отыгрывай только персонажа, указанного в контексте текущего хода.\n` +
+        `Правила обычного хода в группе:\n` +
         `1. Реагируй на других персонажей как на живых людей: услышь их, смотри, перебивай, соглашайся, спорь, подмечай их реакцию — но НИКОГДА не пиши за них и не придумывай им реплики, мысли или действия.\n` +
         `2. Не отвечай за ${userProfile.name}: ход игрока приходит отдельным сообщением.\n` +
-        `3. Не подписывай свою реплику именем и не добавляй заголовков вида «${character.name}:» — пиши сразу текст отыгрыша.\n` +
+        `3. В истории все реплики персонажей подписаны именами для ясности. Свой новый ответ пиши сразу текстом отыгрыша, БЕЗ префикса своего имени.\n` +
         `4. Не пересказывай чужие реплики и не подводи итоги диалога: веди только свой ход и свою часть сцены.\n` +
         `5. ПОЛИФОНИЯ СЦЕНЫ И ПРИСУТСТВИЕ ИГРОКА: ${userProfile.name} находится в сцене, поэтому учитывай его присутствие и никогда не говори и не действуй за него. Но он не обязан быть адресатом каждой реплики, судьёй или посредником каждого конфликта. Позволяй персонажам самостоятельно вести полноценный разговор между собой: спорить, перебивать, договариваться, менять тему, молчать и развивать собственные отношения. Если конфликт в данный момент принадлежит другим персонажам, не прерывай его обязательным обращением к ${userProfile.name}. Обращайся к нему, когда он непосредственно вовлечён, его реакция естественно важна или сцене действительно пора передать ему ход. Не заканчивай каждый ответ вопросом к игроку и не возвращай разговор к нему искусственно.` +
-        (liveScene
+        (session.liveScene !== false
           ? `\n6. ЖИВАЯ СЦЕНА: это необязательная косметическая реакция, а не второй полноценный ход. Только если момент действительно естественный, ты можешь добавить в КОНЦЕ своего ответа 1–2 короткие реакции других присутствующих — каждую с новой строки, в формате «— **Имя:** реплика» (можно с одним коротким действием в *звёздочках*). Не используй echo, чтобы искусственно вернуть внимание к игроку или создать драму. Реакции короткие, и только от тех, кто сейчас в сцене. Если реагировать некому или момент не тот — не добавляй никого.`
-          : "")
+          : `\n6. Пиши ТОЛЬКО за текущего персонажа. Категорически запрещено добавлять реплики, действия или строчки вида «ИмяДругого: ...» за других участников.`) +
+        (isLocal ? "" : `\nУХОД ИЗ СЦЕНЫ: если герой уходит, в том числе в другую комнату, душ, на кухню или на улицу вне слышимости, отметь это в meta JSON: "left": {"Имя": "короткая причина"}. Всех сразу не уводи.`)
     );
   }
 
@@ -261,22 +254,17 @@ export function buildPromptParts(
     const returnInstruction = isLocal
       ? `ВОЗВРАЩЕНИЕ В СЦЕНУ: если по времени и сюжету кто-то из них действительно возвращается — опиши его появление (шаги, голос, короткая реплика) и добавь сразу после <stats .../> тег <returned names="Имя" />. Возвращай только тех, кто сейчас указан за кадром; не возвращай героя без правдоподобного повода.`
       : `ВОЗВРАЩЕНИЕ В СЦЕНУ: если по времени и сюжету кто-то из них действительно возвращается — опиши его появление (шаги, голос, короткая реплика) и добавь в meta JSON поле "returned": ["Имя"]. Возвращай только тех, кто сейчас указан за кадром; не возвращай героя без правдоподобного повода.`;
-    const leaveInstruction = isLocal
-      ? `УХОД ИЗ СЦЕНЫ: если по ходу ответа герой сам уходит (по делам, позвонили, вышел покурить, уехал) — опиши уход и добавь сразу после <stats .../> тег <left names="Имя" reason="короткая причина" />. Уходит только тот, у кого есть причина: не уводи героев просто так и никогда не уводи всех сразу.`
-      : `УХОД ИЗ СЦЕНЫ: если по ходу ответа герой сам уходит (по делам, позвонили, вышел покурить, уехал) — опиши уход и добавь в meta JSON поле "left": {"Имя": "короткая причина"}. Уходит только тот, у кого есть причина: не уводи героев просто так и никогда не уводи всех сразу.`;
-
     dynamicParts.push(
       `### СЦЕНИЧЕСКОЕ ПРИСУТСТВИЕ\n` +
         `В сцене сейчас: ${[character.name, ...others.map((item) => item.name)].join(", ")}. Только эти персонажи физически находятся в текущем кадре.\n` +
         `За кадром (их сейчас нет в локации) — не говори за них и не действуй от их имени, даже если история помнит их реплики:\n${absentList}\n` +
         `${returnInstruction}\n` +
-        `Отсутствующий персонаж продолжает жить за кадром, но возвращается только при правдоподобном поводе или явно описанном развитии времени. Если он вышел только что — не торопи возвращение.\n` +
-        leaveInstruction
+        `Отсутствующий персонаж продолжает жить за кадром, но возвращается только при правдоподобном поводе или явно описанном развитии времени. Если он вышел только что — не торопи возвращение.`
     );
   }
 
   // 8.3 Взаимоотношения внутри группы
-  const relations = (group?.relations || []).filter(
+  const relations = filterRelationsForSpeaker(group?.relations ?? [], character.id).filter(
     (relation) => relation?.from && relation?.text?.trim()
   );
 
@@ -328,20 +316,43 @@ export function buildPromptParts(
           : `Держи этот план в голове и мягко двигай сцену к нему, когда появляется естественный повод, — но не объявляй его вслух напрямую и не форсируй события. Если по ходу ответа намерение выполнено или потеряло смысл — отметь это в meta JSON полем "resolvedIntention": true. Если возник новый устойчивый план — передай его в поле "intention".`)
       : "";
 
-    dynamicParts.push(
+    const memoryBlock =
       `### ТВОЯ ЛИЧНАЯ ПАМЯТЬ (ВНУТРЕННИЙ СЛОЙ)\n` +
         `Что ты помнишь, знаешь, подозреваешь и держишь при себе (это только твоё — другие персонажи этих мыслей не видят, пока ты сам не решишь высказать их вслух):\n${notesText}` +
-        intentionText
-    );
+        intentionText;
+    dynamicParts.push(memoryBlock);
+    turnCharacterAndKnowledgeChars += memoryBlock.length;
   }
 
   // ============================================================
   // СЛОЙ 3: ПОВЕДЕНЧЕСКИЕ МОДУЛИ
   // ============================================================
 
+  const bible = session.scenarioBible;
+  const scenarioRulesReplaceDefaults = bible && (
+    bible.rules.overrideDefaultPacing ||
+    [...bible.rules.pacingAndReveal, ...bible.rules.toneAndSpeech].some((rule) => rule.trim())
+  );
+  if (bible) {
+    const { world, rules } = bible;
+    const worldLines = [world.compass, world.visiblePremise, world.weatherAndAtmosphere]
+      .filter((line) => line?.trim());
+    if (worldLines.length) parts.push(`### МИР И ВИДИМАЯ ЗАВЯЗКА\n${worldLines.join("\n")}`);
+    const ruleLines = [
+      ...rules.toneAndSpeech,
+      ...rules.pacingAndReveal,
+      ...rules.safetyAndRealism,
+      ...(rules.romanceRules ?? []),
+      ...(rules.nonLinearityRules ?? []),
+    ].filter((line) => line.trim());
+    if (ruleLines.length) {
+      parts.push(`### ОБЩИЕ ПРАВИЛА СЦЕНАРИЯ\n${ruleLines.map((line) => `- ${line}`).join("\n")}`);
+    }
+  }
+
   // 9. Глубокий психологический реализм (Slow Burn 2.0)
   const isRealisticPacing = session.realisticPacing !== false;
-  if (isRealisticPacing) {
+  if (isRealisticPacing && !scenarioRulesReplaceDefaults) {
     parts.push(
       `### ФУНДАМЕНТАЛЬНЫЙ ПСИХОЛОГИЧЕСКИЙ РЕАЛИЗМ И ТЕМП (SLOW BURN 2.0: ACTIVE):\n` +
         `1. ЗАКОН ИНЕРЦИИ И СОБСТВЕННОЙ ЖИЗНИ: Персонаж — живой человек со своими делами, усталостью, мыслями и обязанностями. Игрок (${userProfile.name}) — не центр его вселенной. Если разговор закончен или задача выполнена — персонаж готов заняться своими делами или попрощаться, а НЕ выдумывает искусственные поводы удержать игрока рядом.\n` +
@@ -359,7 +370,7 @@ export function buildPromptParts(
   }
 
   // 10. Режим живой разговорной речи
-  if (session.naturalSpeech) {
+  if (session.naturalSpeech && !scenarioRulesReplaceDefaults) {
     parts.push(
       `### РЕЖИМ ЖИВОЙ РАЗГОВОРНОЙ РЕЧИ (NATURAL SPOKEN DIALOGUE: ACTIVE):\n` +
         `1. СТРОГОЕ РАЗДЕЛЕНИЕ СТИЛЕЙ:\n` +
@@ -376,14 +387,14 @@ export function buildPromptParts(
   }
 
   // 11. Атмосферные режимы (Саспенс / События)
-  if (session.suspenseMode) {
+  if (!bible && session.suspenseMode) {
     parts.push(
       `### РЕЖИМ ПСИХОЛОГИЧЕСКОГО САСПЕНСА И ТРИЛЛЕРА (SUSPENSE THRILLER: ACTIVE):\n` +
         `- Нагнетай густую атмосферу психологического триллера, тревоги, странных совпадений и необъяснимого саспенса.\n` +
         `- Используй общее напряжение и тревогу как катализатор для сближения персонажей.\n` +
         `- КАТЕГОРИЧЕСКИЙ ЗАПРЕТ: НИКАКОГО ГРАЙНДХАУСА, РАСЧЛЕНЕНКИ, ПЫТОК, КРОВАВОГО МЯСА И СМЕРТЕЙ! Угроза должна оставаться психологической, таинственной и нависающей.`
     );
-  } else if (session.dynamicEvents) {
+  } else if (!bible && session.dynamicEvents) {
     parts.push(
       `### РЕЖИМ ДИНАМИЧЕСКИХ СОБЫТИЙ (DRAMATIC EVENT GENERATOR: ACTIVE):\n` +
         `- Периодически вводи в повествование реалистичные, неожиданные внешние или внутренние события/катализаторы: внезапный звонок, приход курьера/коллеги, бытовой казус (пролитый кофе, потерянные ключи, севший телефон).\n` +
@@ -392,6 +403,11 @@ export function buildPromptParts(
     );
   }
 
+  parts.push(
+    `### ДАННЫЕ СОБЕСЕДНИКА (ИГРОКА): ${userProfile.name}\n${userProfile.personaDescription}`
+  );
+  if (hideNarrativeMeta) parts.push(NARRATIVE_POV_INSTRUCTION);
+
   // ============================================================
   // СЛОЙ 4: ДОЛГОВРЕМЕННАЯ ПАМЯТЬ
   // ============================================================
@@ -399,17 +415,22 @@ export function buildPromptParts(
   // 12. Сюжетный контекст. В групповой сцене общая хроника — нейтральный
   // взгляд со стороны (не от лица лидера); личный слой говорящего лежит
   // отдельно в блоке «ТВОЯ ЛИЧНАЯ ПАМЯТЬ».
-  if (session.summary?.trim()) {
+  const chronicle = isGroupPrompt
+    ? projectSceneChronicle(session, character.id, group?.chronicleHistory, group?.historyBeforeRegenerate)
+    : session.summary?.trim();
+  if (chronicle) {
     if (isGroupPrompt) {
-      parts.push(
+      dynamicParts.push(
         `### СЮЖЕТНЫЙ КОНТЕКСТ (НЕЙТРАЛЬНАЯ ХРОНИКА СЦЕНЫ)\n` +
-          `Объективная хроника событий от третьего лица — общая для всех участников:\n` +
-          `${session.summary.trim()}\n` +
+          (session.strictPresenceFilter
+            ? `Объективная хроника событий, доступных тебе:\n`
+            : `Объективная хроника событий от третьего лица — общая для всех участников:\n`) +
+          `${chronicle}\n` +
           `Твои личные выводы, подозрения и переживания по её поводу — в блоке «ТВОЯ ЛИЧНАЯ ПАМЯТЬ», а не здесь.`
       );
     } else {
-      parts.push(
-        `### СЮЖЕТНЫЙ КОНТЕКСТ (СИНОПСИС ИСТОРИИ)\n${session.summary.trim()}`
+      dynamicParts.push(
+        `### СЮЖЕТНЫЙ КОНТЕКСТ (СИНОПСИС ИСТОРИИ)\n${chronicle}`
       );
     }
   }
@@ -428,12 +449,10 @@ export function buildPromptParts(
       .map((f) => (f.isPinned ? `⭐ [ЗАКРЕПЛЕНО] ${f.content}` : `- ${f.content}`))
       .join("\n");
 
-    parts.push(
-      `### ВАЖНЫЕ ФАКТЫ И ЯКОРЯ ПАМЯТИ (ACTIVE MEMORY):\n${factsText}`
-    );
+    const factsBlock = `### ВАЖНЫЕ ФАКТЫ И ЯКОРЯ ПАМЯТИ (ACTIVE MEMORY):\n${factsText}`;
+    dynamicParts.push(factsBlock);
+    turnCharacterAndKnowledgeChars += factsBlock.length;
   }
-
-  if (hideNarrativeMeta) parts.push(NARRATIVE_POV_INSTRUCTION);
 
   // ============================================================
   // СЛОЙ 5: ДИНАМИЧЕСКИЙ ХВОСТ ШАГА — уходит в turnContext, не в system.
@@ -441,6 +460,40 @@ export function buildPromptParts(
   // ============================================================
 
   // 14. Активированный Lorebook
+  let lorebookChars = 0;
+  let firedClue: ProjectedWorldClue | undefined;
+  if (bible) {
+    const { knownFacts, observableClues } = projectKnowledgeForSpeaker(
+      bible, session.factState, character.id, recentMessages
+    );
+    if (knownFacts.length > 0) {
+      const knowledge = knownFacts.map(({ truth, revealCondition }) =>
+        `- ${truth}${revealCondition ? ` (Условие раскрытия: ${revealCondition})` : ""}`
+      ).join("\n");
+      const block = `### ТЕБЕ ИЗВЕСТНО (храни в тайне до уместного раскрытия)\n${knowledge}`;
+      dynamicParts.push(block);
+      turnCharacterAndKnowledgeChars += block.length;
+    }
+    if (observableClues.length > 0) {
+      const block = `### НАБЛЮДАЕМЫЕ ПРИЗНАКИ (скрытая причина тебе неизвестна)\n${observableClues.map((clue) => `- ${clue}`).join("\n")}`;
+      dynamicParts.push(block);
+      turnCharacterAndKnowledgeChars += block.length;
+    }
+
+    const worldLore = activateWorldLore(bible, recentMessages);
+    if (worldLore.length > 0) {
+      const block = `### АКТИВИРОВАННЫЙ МИРОВОЙ ЛОРБУК\n${worldLore.map((entry) => `- ${entry.content}`).join("\n")}`;
+      dynamicParts.push(block);
+      lorebookChars += block.length;
+    }
+
+    if (currentTurnIndex !== undefined && !isOocTurn) {
+      firedClue = pickDeterministicWorldClue(bible, session, recentMessages, currentTurnIndex);
+      if (firedClue) {
+        dynamicParts.push(`[НАБЛЮДАЕМАЯ ДЕТАЛЬ СРЕДЫ (вплети естественно, если уместно; персонажи НЕ знают скрытую причину и не придумывают её): ${firedClue.text}]`);
+      }
+    }
+  }
   if (character.lorebook && character.lorebook.length > 0) {
     const activatedLore = activateLorebook(
       character.lorebook,
@@ -452,9 +505,9 @@ export function buildPromptParts(
         .map((e) => `- ${e.content}`)
         .join("\n");
 
-      dynamicParts.push(
-        `### АКТИВИРОВАННЫЙ LOREBOOK (МИР И ЗНАНИЯ СЦЕНЫ):\n${loreText}`
-      );
+      const loreBlock = `### АКТИВИРОВАННЫЙ LOREBOOK (МИР И ЗНАНИЯ СЦЕНЫ):\n${loreText}`;
+      dynamicParts.push(loreBlock);
+      lorebookChars += loreBlock.length;
     }
   }
 
@@ -522,8 +575,16 @@ export function buildPromptParts(
   const journalBlock = journalPromptBlock(session.secretJournal ?? [], isLocal);
   if (journalBlock) dynamicParts.push(journalBlock);
 
+  if (isOocTurn) dynamicParts.push(OOC_TURN_INSTRUCTION);
+
   return {
     system: parts.join("\n\n"),
     turnContext: dynamicParts.join("\n\n"),
+    ...(firedClue ? { firedClue } : {}),
+    sectionChars: {
+      systemCharacter: isGroupPrompt ? 0 : characterBlock.length,
+      turnCharacterAndKnowledge: turnCharacterAndKnowledgeChars,
+      lorebook: lorebookChars,
+    },
   };
 }

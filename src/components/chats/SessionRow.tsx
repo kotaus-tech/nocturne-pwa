@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
@@ -16,7 +17,6 @@ import {
   AlertCircle,
   Loader2,
   Pin,
-  GripVertical,
 } from "lucide-react";
 import { db, toggleSessionPin } from "../../db";
 import { Avatar } from "../common/Avatar";
@@ -42,8 +42,7 @@ interface Props {
   /** Ветка открыта рядом (десктоп, три колонки) — строка подсвечена. */
   active?: boolean;
   onOpen: () => void;
-  isDraggable?: boolean;
-  onDragStartHandle?: (event: React.PointerEvent) => void;
+  reorderHandle?: ReactNode;
 }
 
 export function SessionRow({
@@ -52,8 +51,7 @@ export function SessionRow({
   secondCharacter,
   active = false,
   onOpen,
-  isDraggable = false,
-  onDragStartHandle,
+  reorderHandle,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState({ openUpward: false, maxHeight: 310 });
@@ -200,16 +198,7 @@ export function SessionRow({
       )}
     >
       <div className="flex items-center gap-1 py-1.5 pl-1.5 pr-1">
-        {/* Ручка захвата для Drag-and-Drop закрепленных веток */}
-        {isDraggable && (
-          <div
-            onPointerDown={onDragStartHandle}
-            className="touch-none flex h-10 w-5 shrink-0 cursor-grab items-center justify-center rounded-lg text-content-muted opacity-60 transition-opacity hover:text-accent group-hover/row:opacity-100 active:cursor-grabbing"
-            title="Зажмите и перетащите для изменения порядка"
-          >
-            <GripVertical size={15} />
-          </div>
-        )}
+        {reorderHandle}
 
         {/* Основная кликабельная область строки чата */}
         <button

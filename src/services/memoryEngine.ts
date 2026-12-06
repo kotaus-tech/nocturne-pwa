@@ -1,6 +1,21 @@
-import type { ApiConfig } from "../types";
+import type { ApiConfig, Message } from "../types";
 import { callBackgroundLLM, type ChatTurn } from "./apiClient";
 import { extractJsonBlock } from "./jsonRepair";
+import { characterView } from "./secretChannel";
+
+/** Открытая история для ручной пересборки синопсиса или списка эпизодов. */
+export function buildChronicleTranscript(
+  messages: Message[],
+  nameFor: (message: Message) => string,
+  { numbered = false, exclude }: { numbered?: boolean; exclude?: (message: Message) => boolean } = {}
+): { messages: Message[]; transcript: string } {
+  const visible = characterView(messages).filter((message) => !exclude?.(message));
+  const transcript = visible.map((message, index) => {
+    const prefix = numbered ? `[#${index + 1}] ` : "";
+    return `${prefix}${nameFor(message)}: ${message.swipes[message.currentSwipeIndex]}`;
+  }).join("\n");
+  return { messages: visible, transcript };
+}
 
 /**
  * Понятная причина, когда модель ответила не JSON: раньше такой случай

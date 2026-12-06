@@ -5,6 +5,7 @@ import { Modal } from "../common/Modal";
 import { Avatar } from "../common/Avatar";
 import { db } from "../../db";
 import { createGroupSession } from "../../utils/sessionActions";
+import { isCatalogCharacter } from "../../utils/scenarioActions";
 import { GROUP_SIZE_MAX, GROUP_SIZE_MIN } from "../../services/characterGenerator";
 import { cn } from "../../utils/cn";
 import type { Character } from "../../types";
@@ -34,7 +35,10 @@ export function GroupSceneModal({
   lockedId,
   onCreated,
 }: Props) {
-  const characters = useLiveQuery(() => db.characters.toArray(), []);
+  const characters = useLiveQuery(
+    () => db.characters.filter((character) => isCatalogCharacter(character) || character.id === lockedId).toArray(),
+    [lockedId]
+  );
 
   const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState("");

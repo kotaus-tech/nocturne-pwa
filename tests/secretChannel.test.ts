@@ -12,6 +12,8 @@ import {
   cleanNarration,
 } from "../src/services/secretChannel";
 import type { Message } from "../src/types";
+import { buildChronicleTranscript } from "../src/services/memoryEngine";
+import { isRemoteThreadMessage } from "../src/services/groupScene";
 
 function msg(partial: Partial<Message> & { id: string; text: string }): Message {
   const { text, ...rest } = partial;
@@ -51,6 +53,38 @@ describe("characterView", () => {
       msg({ id: "b", text: "Ответ", sender: "assistant" }),
     ]);
     expect(JSON.stringify(view)).not.toContain("нож");
+  });
+});
+
+describe("ручная хроника", () => {
+  const messages = [
+    msg({ id: "inline", text: "Неактивный свайп", swipes: ["старый", "Я киваю. [[тайно: беру ключ]]"], currentSwipeIndex: 1 }),
+    msg({ id: "secret", text: "Тайный ход", channel: "secret" }),
+    msg({ id: "empty", text: "[[тайно: уношу письмо]]" }),
+    msg({ id: "remote", text: "Текст СМС", remoteKind: "sms" }),
+    msg({ id: "echo", text: "Реплика эхо", isLiveSceneEcho: true }),
+    msg({ id: "public", text: "Я закрываю дверь." }),
+  ];
+
+  it("убирает тайный текст из одиночной хроники эпизодов", () => {
+    const result = buildChronicleTranscript(messages, () => "Игрок", { numbered: true });
+    expect(result.transcript).toBe(
+      "[#1] Игрок: Я киваю.\n[#2] Игрок: Текст СМС\n[#3] Игрок: Реплика эхо\n[#4] Игрок: Я закрываю дверь."
+    );
+    expect(result.messages.map((message) => message.id)).toEqual(["inline", "remote", "echo", "public"]);
+  });
+
+  it.each([false, true])("фильтрует тайны, эхо и дистанционную ветку в группе (numbered=%s)", (numbered) => {
+    const result = buildChronicleTranscript(messages, () => "Игрок", {
+      numbered,
+      exclude: (message) => Boolean(message.isLiveSceneEcho) || isRemoteThreadMessage(message, [], []),
+    });
+    expect(result.transcript).toBe(numbered
+      ? "[#1] Игрок: Я киваю.\n[#2] Игрок: Я закрываю дверь."
+      : "Игрок: Я киваю.\nИгрок: Я закрываю дверь."
+    );
+    expect(result.messages.map((message) => message.id)).toEqual(["inline", "public"]);
+    expect(messages[0].swipes[1]).toContain("беру ключ");
   });
 });
 

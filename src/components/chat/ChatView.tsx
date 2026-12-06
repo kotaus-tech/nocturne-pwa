@@ -21,6 +21,8 @@ import { db, getApiConfig, getPersonaState, resolvePersonaForChat } from "../../
 import { newId } from "../../utils/id";
 import type {
   ApiConfig,
+  ChatSession,
+  ChronicleEntry,
   Message,
   UserProfile,
   RelationshipStats,
@@ -46,7 +48,6 @@ import {
   buildAssistantLabeler,
   buildCharacterIndex,
   buildPersonalTranscriptSince,
-  buildTranscriptSince,
   getParticipantMemory,
   intentionSignature,
   isRemoteThreadMessage,
@@ -58,21 +59,26 @@ import {
   OFFSCREEN_TICK_INTERVAL_MAX,
   OFFSCREEN_TICK_INTERVAL_MIN,
   pendingSpeakers,
+  projectSceneHistory,
   resolveParticipants,
   resolvePresence,
   resolveSpeaker,
   resolveSpeakerName,
+  sceneTurnsSince,
   statsForCharacter,
 } from "../../services/groupScene";
 import { chooseSpeaker } from "../../services/groupRouter";
 import { reduceScenePatch } from "../../services/sessionPatch";
 import {
   isExtractionDue,
+  groupMessagesByPresence,
+  learnedFactPatch,
   requestPersonalExtraction,
   requestPersonalExtractionDetailed,
-  requestNeutralChronicle,
-  requestNeutralChronicleRebuild,
+  requestSegmentedChronicle,
+  type PresenceSpan,
 } from "../../services/participantMemory";
+import { joinChronicleEntries, projectSceneChronicle } from "../../services/sceneChronicle";
 import {
   buildOffscreenPatch,
   buildOffscreenRelationsDigest,
@@ -81,7 +87,8 @@ import {
   isOffscreenTickDue,
   requestOffscreenTick,
 } from "../../services/offscreenTick";
-import { splitLiveSceneReactions } from "../../services/liveSceneReactions";
+import { splitLiveSceneReactions, stripUnauthorizedOtherSpeakerTail } from "../../services/liveSceneReactions";
+import { unknownFactsForSpeaker } from "../../services/scenarioProjector";
 import {
   buildRoleplayTurnDirective,
   isPlayerOocMessage,
@@ -92,6 +99,7 @@ import {
   messagesToTurns,
   requestRoleplayReply,
   requestSuggestedReplies,
+  type LlmUsageStats,
 } from "../../services/apiClient";
 import { rewindToMessage } from "../../utils/sessionActions";
 import { formatDateDivider } from "../../utils/date";
@@ -107,7 +115,7 @@ import { FATE_REVEAL_MS } from "./FateBadge";
 import { NovelReader } from "./NovelReader";
 import { CharacterProfileModal } from "./CharacterProfileModal";
 import { ConfirmDialog } from "../common/ConfirmDialog";
-import { SceneAvatarStack, ScenePresenceSheet } from "./ScenePresenceBar";
+import { SceneAvatarStack, ScenePresenceBar, ScenePresenceSheet } from "./ScenePresenceBar";
 import { PromptDialog } from "../common/PromptDialog";
 import { PromptInspectorModal } from "./PromptInspectorModal";
 import {
@@ -115,6 +123,7 @@ import {
   type ToastData,
 } from "./RelationshipToast";
 import {
+  buildChronicleTranscript,
   extractMemoriesAndDiary,
   directCompressStoryToSummary,
   extractFullChronicleFromChat,
@@ -455,6 +464,10 @@ export function ChatView({
   const [directorOpen, setDirectorOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [lastReplyUsage, setLastReplyUsage] = useState<{
+    sessionId: string;
+    usage?: LlmUsageStats;
+  }>();
   const [novelMode, setNovelMode] = useState(false);
   const novelModeRef = useRef(novelMode);
   const [revealingFateId, setRevealingFateId] = useState<string | null>(null);
@@ -464,10 +477,8 @@ export function ChatView({
 
   /** Идёт ли сейчас фоновый апкип группы (память/хроника/офскрин-тики). */
   const upkeepRunningRef = useRef(false);
-  /** Сколько реплик было при последнем обновлении нейтральной хроники. */
-  const lastChronicleMsgCountRef = useRef(0);
-  /** Указатель последней обработанной хроникой реплики (безопасен к перемотке). */
-  const lastChronicleMessageIdRef = useRef<string | null>(null);
+  /** Пропущенные как незначимые фрагменты тоже считаются обработанными. */
+  const chronicleCursor = useRef<{ sessionId: string; processedId?: string; attemptedId: string } | null>(null);
   const [sending, setSending] = useState(false);
   // Высота видимой области: при клавиатуре корень чата сжимается, поле ввода остаётся над ней.
   const viewportBox = useVisualViewportBox();
@@ -1044,6 +1055,39 @@ export function ChatView({
   const speakerName = (message: Message): string =>
     resolveSpeakerName(message, character, charactersById, userProfile.name);
 
+  const excludeFromGroupChronicle = (message: Message): boolean =>
+    Boolean(message.isLiveSceneEcho) || isRemoteThreadMessage(message, participants, presentCharacters);
+
+  function sceneChronicleSpans(snapshot: ChatSession, source: Message[]): PresenceSpan[] {
+    const cast = resolveParticipants(snapshot, character, charactersById);
+    const { present } = resolvePresence(snapshot, cast);
+    const open = characterView(source).filter((message) =>
+      !message.isLiveSceneEcho && !isRemoteThreadMessage(message, cast, present) && !isPlayerOocMessage(message)
+    );
+    return groupMessagesByPresence(open, cast.map(({ id }) => id), speakerName);
+  }
+
+  async function commitChronicle(
+    snapshot: ChatSession,
+    spans: PresenceSpan[],
+    start: number,
+    end: number,
+    entries: ChronicleEntry[],
+    mode: "append" | "replace"
+  ): Promise<void> {
+    await commitPatch({
+      chronicleEntriesPatch: { mode, entries },
+      sourceKind: "memory_extraction",
+      sourceSnapshotAt: Date.now(),
+    }, [], [], [], (latest, history) => {
+      if (latest.summary !== snapshot.summary ||
+          JSON.stringify(latest.chronicleEntries) !== JSON.stringify(snapshot.chronicleEntries) ||
+          JSON.stringify(sceneChronicleSpans(latest, history.slice(start, end))) !== JSON.stringify(spans)) {
+        throw new Error("История изменилась во время сборки хроники. Повторите актуализацию.");
+      }
+    });
+  }
+
   /** Шкалы отношений конкретного персонажа сцены. */
   /** Две реплики подряд от одного автора — одна серия в ленте. */
   const sameAuthor = (a: Message, b?: Message): boolean =>
@@ -1083,11 +1127,7 @@ export function ChatView({
   const othersFor = (characterId: string): Character[] =>
     presentCharacters.filter((item) => item.id !== characterId);
 
-  /** Подпись чужих реплик в контексте запроса. */
-  const turnLabelFor = (speakerId: string) =>
-    buildAssistantLabeler(speakerId, character.id, (message) =>
-      speakerName(message)
-    );
+  const groupHistoryLabel = buildAssistantLabeler(speakerName);
 
   /** Адресат следующей реплики: присутствующий либо «дистанционный» контакт. */
   const activeTarget = targetCharacterId
@@ -1104,7 +1144,8 @@ export function ChatView({
     patch: SceneSessionPatch,
     appendMessages: Message[] = [],
     updateMessages: { id: string; patch: Partial<Message> }[] = [],
-    deleteMessageIds: string[] = []
+    deleteMessageIds: string[] = [],
+    verifySource?: (latest: ChatSession, history: Message[]) => void
   ): Promise<void> {
     if (!session) return;
 
@@ -1119,6 +1160,7 @@ export function ChatView({
         .where("sessionId")
         .equals(session.id)
         .sortBy("timestamp");
+      verifySource?.(fresh, messages);
       const appendedLastId = appendMessages[appendMessages.length - 1]?.id;
 
       const { update, remoteMessages } = reduceScenePatch(fresh, patch, {
@@ -1224,7 +1266,7 @@ export function ChatView({
           apiConfig,
           {
             present: pool,
-            relations: session.relations,
+            relations: session.relations?.filter((relation) => relation.visibility !== "private_to_from"),
             intentions: pool
               .map((item) => {
                 const intention = getParticipantMemory(session, item.id).intention;
@@ -1246,6 +1288,7 @@ export function ChatView({
         speakers = [character];
       }
       let workingContext = contextMessages;
+      let promptSession = session.scenarioBible ? await db.sessions.get(session.id) ?? session : session;
       let appended = 0;
 
       for (const speaker of speakers) {
@@ -1262,37 +1305,46 @@ export function ChatView({
           (message) =>
             !isRemoteThreadMessage(message, participants, presentCharacters)
         );
+        const sceneHistory = projectSceneHistory(
+          sceneRecent, speaker.id, isGroupScene && promptSession.strictPresenceFilter === true
+        );
+        const worldClueTurn = promptSession.scenarioBible ? sceneTurnsSince(workingContext, null) : undefined;
+        const otherNames = isGroupScene && session.liveScene === false
+          ? participants.filter((member) => member.id !== speaker.id).map((member) => member.name)
+          : [];
 
         const speakerStats = statsFor(speaker.id);
-        const speakerMemory = getParticipantMemory(session, speaker.id);
+        const speakerMemory = getParticipantMemory(promptSession, speaker.id);
 
         // Стабильный префикс — системным сообщением; изменчивый контекст хода
         // уходит в хвост запроса ПОСЛЕ истории (см. composeTurnTail).
         const promptParts = buildPromptParts(
           speaker,
-          session,
+          promptSession,
           userProfile,
-          sceneRecent,
+          sceneHistory.visibleMessages,
           isLocal,
           isGroupScene
             ? {
                 others: othersFor(speaker.id),
                 currentStats: speakerStats,
                 absent: absentCharacters,
-                relations: session.relations,
+                relations: promptSession.relations,
+                chronicleHistory: workingContext,
                 personalMemory: {
                   privateNotes: speakerMemory.privateNotes,
                   intention: speakerMemory.intention,
                 },
               }
             : undefined,
-          turnMode === "normal" && isPlayerOocMessage(sceneRecent.at(-1))
+          turnMode === "normal" && isPlayerOocMessage(sceneHistory.history.at(-1)),
+          worldClueTurn
         );
         const systemPrompt = promptParts.system;
 
         const historyTurns = isGroupScene
-          ? messagesToTurns(sceneRecent, turnLabelFor(speaker.id))
-          : messagesToTurns(sceneRecent);
+          ? messagesToTurns(sceneHistory.history, groupHistoryLabel)
+          : messagesToTurns(sceneHistory.history);
 
         const turnDirective = buildRoleplayTurnDirective(
           turnMode,
@@ -1327,18 +1379,20 @@ export function ChatView({
 
         const source = replyTo ?? contextMessages[contextMessages.length - 1];
         const reply = trackReply(
-          source?.fate && sceneRecent.some((item) => item.id === source.id) ? source : undefined,
+          source?.fate && sceneHistory.visibleMessages.some((item) => item.id === source.id) ? source : undefined,
           controller.signal
         );
         const parsed = await requestRoleplayReply(
           apiConfig,
           systemPrompt,
           turns,
-          reply.onChunk,
+          (chunk) => reply.onChunk(stripUnauthorizedOtherSpeakerTail(chunk, otherNames)),
           speakerStats,
           controller.signal
         );
 
+        if (controller.signal.aborted) break;
+        setLastReplyUsage({ sessionId: session.id, usage: parsed.usage });
         if (parsed.metaWarning) showMetaNotice(parsed.metaWarning);
 
         // Все изменения одного ответа собираем в ОДИН декларативный патч:
@@ -1430,7 +1484,11 @@ export function ChatView({
         // «Живая сцена»: хвостовые инлайн-реакции других героев отделяются
         // в собственные сообщения-эхо (только отображение, без последствий
         // для шкал/связей/памяти «сказавшего»).
-        let mainText = parsed.text || "...";
+        const cleanedText = stripUnauthorizedOtherSpeakerTail(parsed.text ?? "", otherNames);
+        let mainText = cleanedText || "...";
+        if (worldClueTurn !== undefined && promptParts.firedClue && cleanedText.trim()) {
+          turnPatch.firedCluePatch = { clueId: promptParts.firedClue.clueId, turnIndex: worldClueTurn };
+        }
         const echoMessages: Message[] = [];
         // Одна метка времени на реплику и её эхо. Раньше эхо считало «сейчас» до
         // создания основной реплики, и при задержке в пару миллисекунд короткая
@@ -1519,7 +1577,10 @@ export function ChatView({
         }
 
         await commitPatch(turnPatch, [assistantMessage, ...echoMessages]);
-        await reply.revealFate(parsed.text);
+        if (turnPatch.firedCluePatch && speakers.length > 1) {
+          promptSession = await db.sessions.get(session.id) ?? promptSession;
+        }
+        await reply.revealFate(cleanedText);
         await applyRevealedAliases(session.id, parsed.revealedAliases, session.secretJournal ?? []);
         appended += 1;
 
@@ -1704,7 +1765,7 @@ export function ChatView({
     const freshPresence = resolvePresence(freshSession, freshParticipants);
     const freshPresent = freshPresence.present;
     const freshAbsent = freshPresence.absent;
-    let currentUpkeepSummary = freshSession.summary ?? "";
+    let chronicleSession = freshSession;
     const nameForMessage = (message: Message) =>
       resolveSpeakerName(message, character, charactersById, userProfile.name);
 
@@ -1734,7 +1795,9 @@ export function ChatView({
             member.name,
             fragment,
             memory.privateNotes,
-            memory.intention?.text
+            memory.intention?.text,
+            undefined,
+            unknownFactsForSpeaker(freshSession, member.id)
           );
 
           if (!result) continue;
@@ -1756,6 +1819,7 @@ export function ChatView({
                 lastExtractedMessageId: extractionMessageId,
               },
             },
+            factStatePatch: learnedFactPatch(result, member.id),
             baseNotesSignature: notesSignature(memory.privateNotes),
             baseIntentionSignature: intentionSignature(memory.intention),
             sourceKind: "memory_extraction",
@@ -1768,35 +1832,27 @@ export function ChatView({
 
       // 2. Нейтральная хроника: обновляем синопсис от третьего лица,
       //    только когда накопилось достаточно новых реплик.
-      const extractDue =
-        freshMessages.length - lastChronicleMsgCountRef.current >=
-        MEMORY_EXTRACT_INTERVAL;
+      const coveredThrough = new Set(freshSession.chronicleEntries?.map(({ toMessageId }) => toMessageId));
+      const cursor = chronicleCursor.current?.sessionId === freshSession.id ? chronicleCursor.current : null;
+      if (cursor?.processedId) coveredThrough.add(cursor.processedId);
+      const firstNewMessage = freshMessages.reduce((offset, { id }, index) =>
+        coveredThrough.has(id) ? index + 1 : offset, 0
+      );
+      const lastAttempt = freshMessages.findIndex(({ id }) => id === cursor?.attemptedId) + 1;
+      const extractDue = freshMessages.length - Math.max(firstNewMessage, lastAttempt) >= MEMORY_EXTRACT_INTERVAL;
       if (extractDue && freshMessages.length >= 4) {
-        const fragment = buildTranscriptSince(
-          characterView(freshMessages),
-          lastChronicleMessageIdRef.current,
-          nameForMessage,
-          24,
-          (message) =>
-            isRemoteThreadMessage(message, freshParticipants, freshPresent)
-        );
-        if (fragment.trim()) {
+        const spans = sceneChronicleSpans(freshSession, freshMessages.slice(firstNewMessage));
+        if (spans.length > 0) {
+          const attemptedId = freshMessages[freshMessages.length - 1].id;
+          chronicleCursor.current = { sessionId: freshSession.id, attemptedId, processedId: cursor?.processedId };
           try {
-            const chronicle = await requestNeutralChronicle(
-              apiConfig,
-              fragment,
-              currentUpkeepSummary
-            );
-            if (chronicle.trim()) {
-              await commitPatch({
-                summaryPatch: chronicle.trim(),
-                sourceKind: "memory_extraction",
-                sourceSnapshotAt: Date.now(),
-              });
-              currentUpkeepSummary = chronicle.trim();
-              lastChronicleMsgCountRef.current = freshMessages.length;
-              lastChronicleMessageIdRef.current =
-                freshMessages[freshMessages.length - 1]?.id ?? null;
+            const entries = await requestSegmentedChronicle(apiConfig, spans);
+            if (entries) {
+              if (entries.length > 0) {
+                await commitChronicle(freshSession, spans, firstNewMessage, freshMessages.length, entries, "append");
+                chronicleSession = await db.sessions.get(freshSession.id) ?? chronicleSession;
+              }
+              chronicleCursor.current = { sessionId: freshSession.id, attemptedId, processedId: attemptedId };
             }
           } catch {
             // Хроника — фоновая механика, молча пропускаем сбой.
@@ -1824,7 +1880,7 @@ export function ChatView({
             absentReason: absentEntry.reason,
             privateNotes: memory.privateNotes,
             intentionText: memory.intention?.text,
-            chronicle: currentUpkeepSummary,
+            chronicle: projectSceneChronicle(chronicleSession, member.id, freshMessages),
             relationsDigest: buildOffscreenRelationsDigest({
               character: member,
               characterName: (id) =>
@@ -1843,17 +1899,17 @@ export function ChatView({
             if (!result) continue;
 
             const patch = buildOffscreenPatch({
-              session: freshSession,
+              session: chronicleSession,
               character: member,
               memory,
               result,
               turnsAbsent: due.turnsAbsent,
               lastMessageId: freshMessages[freshMessages.length - 1]?.id ?? null,
-              summary: currentUpkeepSummary,
+              summary: chronicleSession.summary ?? "",
             });
             await commitPatch(patch);
-            if (result.worldConsequence?.reveal === "public") {
-              currentUpkeepSummary = `${currentUpkeepSummary.trim()}\n${result.worldConsequence.text}`.trim();
+            if (patch.chronicleEntriesPatch || patch.summaryPatch !== undefined) {
+              chronicleSession = await db.sessions.get(freshSession.id) ?? chronicleSession;
             }
           } catch {
             // Офскрин-тик — фоновая механика, молча пропускаем сбой.
@@ -1873,25 +1929,8 @@ export function ChatView({
   ) {
     if (!session) return;
 
-    const presentIds = new Set(presentCharacters.map((item) => item.id));
-
-    // Порядок присутствующих всегда повторяет порядок состава.
-    const nextIds = participants
-      .map((item) => item.id)
-      .filter((id) =>
-        id === target.id ? isPresent : presentIds.has(id)
-      );
-
-    const nextReasons = { ...(session.absentReasons ?? {}) };
-
-    if (isPresent) {
-      delete nextReasons[target.id];
-    } else if (reason?.trim()) {
-      nextReasons[target.id] = reason.trim().slice(0, 120);
-    }
-
     await commitPatch({
-      presencePatch: { activeCharacterIds: nextIds, absentReasons: nextReasons },
+      presencePatch: { participant: { id: target.id, isPresent, reason } },
       sourceKind: "user_turn",
       sourceSnapshotAt: Date.now(),
     });
@@ -1992,11 +2031,11 @@ export function ChatView({
       const visibleThread = characterView(thread);
       const isOocTurn = isPlayerOocMessage(visibleThread.at(-1));
 
-      const { system: basePrompt, turnContext } = buildPromptParts(
+      const { system: systemPrompt, turnContext } = buildPromptParts(
         target,
         remoteSession,
         userProfile,
-        [],
+        remoteSession.scenarioBible ? visibleThread : [],
         isLocal,
         {
           others: [], // вне сцены: групповые правила и ростер не добавляются
@@ -2011,12 +2050,12 @@ export function ChatView({
         isOocTurn
       );
 
-      const systemPrompt = isOocTurn
-        ? basePrompt
-        : `${basePrompt}\n\nТы отвечаешь на СМС/сообщение от ${userProfile.name}, находясь ФИЗИЧЕСКИ ВНЕ основной сцены — ты сейчас не там, где происходит основное действие. Отвечай только текстом сообщения, коротко и естественно, как в переписке, а не как в личной встрече. Ты не видишь и не знаешь, что происходит в основной сцене прямо сейчас, если это не было тебе сообщено в этой переписке.`;
+      const remoteDirective = isOocTurn
+        ? null
+        : `Ты отвечаешь на СМС/сообщение от ${userProfile.name}, находясь ФИЗИЧЕСКИ ВНЕ основной сцены — ты сейчас не там, где происходит основное действие. Отвечай только текстом сообщения, коротко и естественно, как в переписке, а не как в личной встрече. Ты не видишь и не знаешь, что происходит в основной сцене прямо сейчас, если это не было тебе сообщено в этой переписке.`;
 
       const turns = messagesToTurns(visibleThread);
-      const tail = composeTurnTail(turnContext);
+      const tail = composeTurnTail(turnContext, remoteDirective);
       if (tail) {
         turns.push({ role: "user", content: tail });
       }
@@ -2035,6 +2074,7 @@ export function ChatView({
         controller.signal
       );
 
+      if (!controller.signal.aborted) setLastReplyUsage({ sessionId: session.id, usage: parsed.usage });
       if (parsed.metaWarning) showMetaNotice(parsed.metaWarning);
 
       const newStats = parsed.stats ?? speakerStats;
@@ -2373,33 +2413,39 @@ export function ChatView({
         (item) =>
           !isRemoteThreadMessage(item, participants, presentCharacters)
       );
+      const promptSession = session.scenarioBible ? await db.sessions.get(session.id) ?? session : session;
+      const sceneHistory = projectSceneHistory(
+        sceneRecent, speaker.id, isGroupScene && promptSession.strictPresenceFilter === true
+      );
+      const worldClueTurn = promptSession.scenarioBible ? sceneTurnsSince(context, null) : undefined;
+      const otherNames = isGroupScene && session.liveScene === false
+        ? participants.filter((member) => member.id !== speaker.id).map((member) => member.name)
+        : [];
 
       const promptParts = buildPromptParts(
         speaker,
-        session,
+        promptSession,
         userProfile!,
-        sceneRecent,
+        sceneHistory.visibleMessages,
         isLocal,
         isGroupScene
           ? {
               others: othersFor(speaker.id),
               currentStats: speakerStats,
               absent: absentCharacters,
-              relations: session.relations,
-              personalMemory: (() => {
-                const memory = getParticipantMemory(session, speaker.id);
-                return {
-                  privateNotes: memory.privateNotes,
-                  intention: memory.intention,
-                };
-              })(),
+              relations: promptSession.relations,
+              chronicleHistory: allMessages,
+              historyBeforeRegenerate: context,
+              personalMemory: getParticipantMemory(promptSession, speaker.id),
             }
-          : undefined
+          : undefined,
+        isPlayerOocMessage(sceneHistory.history.at(-1)),
+        worldClueTurn
       );
       const systemPrompt = promptParts.system;
       const historyTurns = isGroupScene
-        ? messagesToTurns(sceneRecent, turnLabelFor(speaker.id))
-        : messagesToTurns(sceneRecent);
+        ? messagesToTurns(sceneHistory.history, groupHistoryLabel)
+        : messagesToTurns(sceneHistory.history);
       const tail = composeTurnTail(promptParts.turnContext);
       const turns = fitHistoryToContext(historyTurns, {
         system: systemPrompt,
@@ -2420,12 +2466,16 @@ export function ChatView({
         systemPrompt,
         turns,
         (chunk) => {
-          setLiveStreamedText(chunk);
+          if (!controller.signal.aborted) {
+            setLiveStreamedText(stripUnauthorizedOtherSpeakerTail(chunk, otherNames));
+          }
         },
         speakerStats,
         controller.signal
       );
 
+      if (controller.signal.aborted) return;
+      setLastReplyUsage({ sessionId: session.id, usage: parsed.usage });
       if (parsed.metaWarning) showMetaNotice(parsed.metaWarning);
 
       // Перегенерация тоже формирует единый патч: состояние сцены и новая
@@ -2491,7 +2541,11 @@ export function ChatView({
           ? { leader: newStats }
           : { participants: { [speaker.id]: newStats } };
 
-      let regeneratedText = parsed.text || "...";
+      const cleanedText = stripUnauthorizedOtherSpeakerTail(parsed.text ?? "", otherNames);
+      let regeneratedText = cleanedText || "...";
+      if (worldClueTurn !== undefined && promptParts.firedClue && cleanedText.trim()) {
+        regeneratePatch.firedCluePatch = { clueId: promptParts.firedClue.clueId, turnIndex: worldClueTurn };
+      }
       const echoMessages: Message[] = [];
       // Общая метка для реплики и её эхо (см. callModelAndAppend).
       const regeneratedAt = Date.now();
@@ -2648,13 +2702,16 @@ export function ChatView({
         };
       }
 
-      const memory = getParticipantMemory(session, character.id);
+      const freshSession = await db.sessions.get(session.id) ?? session;
+      const memory = getParticipantMemory(freshSession, character.id);
       const { result, raw } = await requestPersonalExtractionDetailed(
         apiConfig,
         character.name,
         fragment,
         memory.privateNotes,
-        memory.intention?.text
+        memory.intention?.text,
+        undefined,
+        unknownFactsForSpeaker(freshSession, character.id)
       );
 
       if (!result) {
@@ -2678,6 +2735,7 @@ export function ChatView({
             lastExtractedMessageId: extractionMessageId,
           },
         },
+        factStatePatch: learnedFactPatch(result, character.id),
         baseNotesSignature: notesSignature(memory.privateNotes),
         baseIntentionSignature: intentionSignature(memory.intention),
         sourceKind: "memory_extraction",
@@ -2819,49 +2877,27 @@ export function ChatView({
     if (!session || !apiConfig || !character || !userProfile) return null;
 
     if (isGroupScene) {
+      const snapshot = await db.sessions.get(session.id);
+      if (!snapshot) return null;
       const freshMessages = await db.messages
         .where("sessionId")
         .equals(session.id)
         .sortBy("timestamp");
-      const transcript = freshMessages
-        .filter(
-          (message) =>
-            !message.isLiveSceneEcho &&
-            !isRemoteThreadMessage(message, participants, presentCharacters)
-        )
-        .map(
-          (message) =>
-            `${speakerName(message)}: ${message.swipes[message.currentSwipeIndex] ?? ""}`
-        )
-        .join("\n");
-      if (!transcript.trim()) return null;
+      const spans = sceneChronicleSpans(snapshot, freshMessages);
+      if (!spans.length) return null;
 
-      // Ручная кнопка: пересобираем хронику заново по всей истории. Плановый
-      // промпт («дополни компактно, а если нового нет — верни без изменений»)
-      // здесь давал ровно «ничего не произошло»: в поле свежих событий попадала
-      // вся история, уже отражённая в хронике.
-      const freshSummary = await requestNeutralChronicleRebuild(
-        apiConfig,
-        transcript,
-        session.summary ?? ""
-      );
-      if (!freshSummary.trim()) {
-        // Молчаливое «ничего не произошло» больше не прячем: игрок должен
-        // видеть, что модель не прислала текст, а не ждать вечно.
+      const entries = await requestSegmentedChronicle(apiConfig, spans);
+      if (entries === null) {
         throw new Error(
-          "Модель не прислала текст общей хроники. Повторите запрос или выберите другую модель."
+          "Модель не вернула хронику с корректными номерами фрагментов. Повторите актуализацию."
         );
       }
 
-      const previousSummary = (session.summary ?? "").trim();
-      const summaryText = freshSummary.trim();
-
-      await commitPatch({
-        summaryPatch: summaryText,
-        sourceKind: "memory_extraction",
-        sourceSnapshotAt: Date.now(),
-      });
-
+      const previousSummary = (snapshot.summary ?? "").trim();
+      const summaryText = joinChronicleEntries(entries);
+      await commitChronicle(snapshot, spans, 0, freshMessages.length, entries, "replace");
+      const processedId = freshMessages[freshMessages.length - 1].id;
+      chronicleCursor.current = { sessionId: snapshot.id, attemptedId: processedId, processedId };
       return { summary: summaryText, changed: summaryText !== previousSummary };
     }
 
@@ -2907,23 +2943,13 @@ export function ChatView({
       return null;
     }
 
-    const sourceMessages = isGroupScene
-      ? allMessages.filter(
-          (message) =>
-            !message.isLiveSceneEcho &&
-            !isRemoteThreadMessage(message, participants, presentCharacters)
-        )
-      : allMessages;
+    const { messages: sourceMessages, transcript } = buildChronicleTranscript(allMessages, speakerName, {
+      numbered: true,
+      exclude: isGroupScene ? excludeFromGroupChronicle : undefined,
+    });
     if (sourceMessages.length < 2) {
       return { episodes: 0, skippedReason: "Для хроники нужно хотя бы два сообщения." };
     }
-
-    const transcript = sourceMessages
-      .map(
-        (message, index) =>
-          `[#${index + 1}] ${speakerName(message)}: ${message.swipes[message.currentSwipeIndex]}`
-      )
-      .join("\n");
 
     try {
       const rawEpisodes = await extractFullChronicleFromChat(
@@ -3165,6 +3191,14 @@ export function ChatView({
           </button>
         </div>
 
+        {isGroupScene && (
+          <ScenePresenceBar
+            cast={participants}
+            present={presentCharacters}
+            disabled={sending}
+            onToggle={(target, isPresent) => void applyPresence(target, isPresent)}
+          />
+        )}
         <RelationshipToast toast={toast} className="absolute top-full mt-3" />
       </header>
 
@@ -3626,10 +3660,13 @@ export function ChatView({
           userProfile={userProfile}
           apiConfig={apiConfig}
           contextMessages={currentContextSlice}
+          chronicleHistory={inspectorOpen ? allMessages : undefined}
+          currentTurnIndex={inspectorOpen && session.scenarioBible ? sceneTurnsSince(allMessages ?? [], null) : undefined}
           lastAssistantMessage={lastAssistantMessage}
           participants={participants}
           absent={absentCharacters}
           speakerId={lastAssistantMessage?.characterId ?? character.id}
+          lastUsage={lastReplyUsage?.sessionId === session.id ? lastReplyUsage.usage : undefined}
         />
       )}
     </div>

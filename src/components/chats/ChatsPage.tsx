@@ -1,9 +1,10 @@
-import { useState, useMemo, type DragEvent } from "react";
+import { useCallback, useState, useMemo, type DragEvent } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Reorder, useDragControls } from "framer-motion";
 import { MessagesSquare, Search, Upload, X } from "lucide-react";
 import { db, updatePinnedSessionsOrder } from "../../db";
 import { SessionRow } from "./SessionRow";
+import { PinnedChatDragHandle } from "./PinnedChatDragHandle";
 import { ChatImportModal } from "./ChatImportModal";
 import type { Character, ChatSession } from "../../types";
 import { cn } from "../../utils/cn";
@@ -45,13 +46,14 @@ function ReorderablePinnedItem({
   onOpen: () => void;
 }) {
   const dragControls = useDragControls();
+  const startDrag = useCallback((event: PointerEvent) => dragControls.start(event), [dragControls]);
 
   return (
     <Reorder.Item
       value={session}
       dragListener={false}
       dragControls={dragControls}
-      className="relative select-none touch-none"
+      className="relative select-none"
     >
       <SessionRow
         session={session}
@@ -59,8 +61,7 @@ function ReorderablePinnedItem({
         secondCharacter={secondCharacter}
         active={active}
         onOpen={onOpen}
-        isDraggable
-        onDragStartHandle={(e) => dragControls.start(e)}
+        reorderHandle={<PinnedChatDragHandle startDrag={startDrag} />}
       />
     </Reorder.Item>
   );

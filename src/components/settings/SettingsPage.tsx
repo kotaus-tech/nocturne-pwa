@@ -50,7 +50,7 @@ import type {
   ApiPreset,
   ThinkingMode,
 } from "../../types";
-import { fetchAvailableModels, isLocalEndpoint } from "../../services/apiClient";
+import { fetchAvailableModels, isLocalEndpoint, isOllamaEndpoint } from "../../services/apiClient";
 import {
   formatBytes,
   getStorageStatus,
@@ -888,10 +888,18 @@ export function SettingsPage({ initialTab = "api" }: SettingsPageProps) {
             />
             <SettingsSwitchRow
               label="Экономия токенов"
-              hint="Ступенчатое окно: провайдер кэширует начало истории"
+              hint="Ступенчатое окно сохраняет начало истории для кэша провайдера"
               checked={api.steppedContextEnabled !== false}
               onChange={(next) => updateApi({ steppedContextEnabled: next })}
             />
+            {api.mode === "openai" && !isOllamaEndpoint(api.baseUrl) && (
+              <SettingsSwitchRow
+                label="Явные точки кэширования (OpenRouter / polza.ai для Gemini)"
+                hint="Добавляет точки в system и историю. При отклонении параметров запрос автоматически повторится в обычном формате."
+                checked={api.explicitCacheControl === true}
+                onChange={(next) => updateApi({ explicitCacheControl: next })}
+              />
+            )}
             <SettingsLinkRow
               label="Контекст и размышления"
               hint="Сколько истории уходит в запрос, режим размышлений"

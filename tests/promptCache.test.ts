@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PromptInspectorModal } from "../src/components/chat/PromptInspectorModal";
 import {
   buildPromptParts,
   composeTurnTail,
@@ -24,6 +27,10 @@ import type {
   RelationshipStats,
   UserProfile,
 } from "../src/types";
+
+vi.mock("../src/components/common/Modal", () => ({
+  Modal: ({ children }: { children: ReactNode }) => children,
+}));
 
 /**
  * Проверки кэшируемости промпта (ТЗ «перестановка блоков»).
@@ -183,7 +190,7 @@ function groupTurn(
 ) {
   const windowed = getSliceForContext(messages, WINDOW, true);
   const parts = buildPromptParts(speaker, session, player, windowed, false, group);
-  const labeler = buildAssistantLabeler(speaker.id, aya.id, (m) => m.characterName ?? "");
+  const labeler = buildAssistantLabeler(() => aya.name);
   const turns = messagesToTurns(windowed, labeler);
   const tail = composeTurnTail(parts.turnContext);
   if (tail) turns.push({ role: "user", content: tail });
@@ -196,18 +203,19 @@ describe("команды игрока вне роли", () => {
   const command = "[OOC: Напиши за меня, как я открываю дверь.]";
   const messages = [...history(6), { ...userMessage(6), swipes: [command] }];
 
-  it("передаёт разрешение на ход игрока в системном промпте группового ответа", async () => {
+  it("передаёт команду OOC в хвосте и сохраняет system обычного группового хода", async () => {
     const speaker = { ...aya, systemPrompt: "Никогда не действуй за игрока." };
     const session = baseSession({ isGroup: true, characterIds: [aya.id, mira.id] });
     const turn = groupTurn(messages, speaker, { others: [mira] }, session);
+    const regular = buildPromptParts(speaker, session, player, messages, false, { others: [mira] }, false);
 
     await callLLM(openaiConfig, turn.system, turn.turns, () => {});
 
     const turns = openaiMessages(bodies[0]);
     expect(turns[0].role).toBe("system");
-    expect(turns[0].content.startsWith(OOC_TURN_INSTRUCTION)).toBe(true);
-    expect(turns[0].content).toContain("Текущая команда OOC имеет приоритет");
-    expect(turns[0].content).not.toContain("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать");
+    expect(turns[0].content).toBe(regular.system);
+    expect(turns[0].content).not.toContain(OOC_TURN_INSTRUCTION);
+    expect(turns.at(-1)?.content).toContain(OOC_TURN_INSTRUCTION);
     expect(turns).toContainEqual({ role: "user", content: command });
   });
 
@@ -215,15 +223,18 @@ describe("команды игрока вне роли", () => {
     const pastCommand = soloTurn([...messages, assistantMessage(7), userMessage(8)]);
     const continuePrompt = buildPromptParts(aya, baseSession(), player, messages, false, undefined, false);
 
-    for (const prompt of [pastCommand.system, continuePrompt.system]) {
-      expect(prompt).not.toContain(OOC_TURN_INSTRUCTION);
-      expect(prompt).toContain("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать");
+    for (const tail of [pastCommand.tail, continuePrompt.turnContext]) {
+      expect(tail).not.toContain(OOC_TURN_INSTRUCTION);
     }
+    const activeCommand = soloTurn(messages);
+    expect(activeCommand.system).toBe(continuePrompt.system);
+    expect(activeCommand.system).toContain("КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО говорить, думать");
+    expect(activeCommand.tail).toContain(OOC_TURN_INSTRUCTION);
   });
 
   it("не воспринимает OOC от персонажа как команду игрока", () => {
     const turn = soloTurn([...messages, { ...assistantMessage(7), swipes: [command] }]);
-    expect(turn.system).not.toContain(OOC_TURN_INSTRUCTION);
+    expect(turn.tail).not.toContain(OOC_TURN_INSTRUCTION);
   });
 });
 
@@ -309,15 +320,28 @@ describe("кэш: solo-чат", () => {
       "АКТИВИРОВАННЫЙ LOREBOOK",
       "РЕЖИССЁРСКИЙ КОНТЕКСТ",
       "ДИРЕКТИВА СКРЫТОЙ МЫСЛИ",
+      "СИНОПСИС ИСТОРИИ",
     ]) {
       expect(parts.system).not.toContain(marker);
       expect(parts.turnContext).toContain(marker);
     }
     // Стабильные блоки — в префиксе.
-    expect(parts.system).toContain("СИНОПСИС ИСТОРИИ");
     expect(parts.system).toContain("ВНЕШНОСТЬ И ОБЩЕЕ ОПИСАНИЕ");
     expect(parts.system).toContain("ФУНДАМЕНТАЛЬНЫЙ ПСИХОЛОГИЧЕСКИЙ РЕАЛИЗМ");
     expect(turn.tail).toContain("Вокзал закрывают в полночь.");
+  });
+
+  it("обновление синопсиса и фактов в одиночной ветке сохраняет system", () => {
+    const a = soloTurn(history(12));
+    const b = soloTurn(history(12), {
+      session: baseSession({
+        summary: "Новый синопсис.",
+        extractedFacts: [{ id: "f", content: "Свежий факт.", keys: [], createdAt: 1 }],
+      }),
+    });
+    expect(b.system).toBe(a.system);
+    expect(b.tail).toContain("Новый синопсис.");
+    expect(b.tail).toContain("Свежий факт.");
   });
 
   it("смена заметок режиссёра меняет только хвост", async () => {
@@ -387,12 +411,12 @@ describe("кэш: Gemini", () => {
 
     const last = body.contents.at(-1);
     expect(last.role).toBe("user");
-    // Последний user-ход истории склеен с хвостом (Gemini не любит два user подряд).
-    expect(last.parts[0].text).toContain(TURN_CONTEXT_HEADER);
-    expect(last.parts[0].text.startsWith("Реплика игрока №24.")).toBe(true);
+    // Последняя реплика и служебный контекст передаются отдельными частями одного user-хода.
+    expect(last.parts[0].text).toBe("Реплика игрока №24.");
+    expect(last.parts[1].text).toContain(TURN_CONTEXT_HEADER);
   });
 
-  it("ход Gemini: граница кэша — перед последним user-ходом; старая история совпадает", async () => {
+  it("Gemini сохраняет текстовые части предыдущей истории при добавлении новых ходов", async () => {
     const a = soloTurn(history(25));
     const b = soloTurn([...history(25), assistantMessage(25), userMessage(26)]);
     await callLLM(geminiConfig, a.system, a.turns, () => {});
@@ -400,10 +424,9 @@ describe("кэш: Gemini", () => {
     const [ga, gb] = bodies.map((x) => x.contents as any[]);
 
     expect(bodies[1].systemInstruction.parts[0].text).toBe(bodies[0].systemInstruction.parts[0].text);
-    // Последний user-ход A склеен с хвостом, поэтому в B он уже «чистый»:
-    // совпадает всё до него (компромисс Gemini-склейки, см. отчёт).
-    const common = ga.length - 2;
+    const common = ga.length - 1;
     expect(gb.slice(0, common)).toEqual(ga.slice(0, common));
+    expect(gb[common].parts[0]).toEqual(ga[common].parts[0]);
   });
 
   it("Continue: последний ход — assistant, хвост идёт отдельным user-ходом с директивой", async () => {
@@ -501,23 +524,115 @@ describe("кэш: групповая сцена", () => {
     expect(present.tail).not.toContain("СЦЕНИЧЕСКОЕ ПРИСУТСТВИЕ");
   });
 
-  it("ограничение: смена состава сцены меняет ростер в префиксе (ростер не переносился по ТЗ)", () => {
-    // Ростер перечисляет присутствующих, поэтому уход персонажа меняет префикс.
-    // Событие редкое (уход/возврат), поэтому оставлено в префиксе — см. отчёт.
+  it("изменение присутствия обновляет ростер в хвосте и сохраняет system", () => {
     const before = groupTurn(groupMessages(12), aya, { others: [mira, yan] }, groupSession);
     const after = groupTurn(groupMessages(12), aya, {
       others: [mira],
       absent: [{ character: yan }],
     }, groupSession);
-    expect(after.system).not.toBe(before.system);
-    expect(after.system).toContain("- Мира:");
-    expect(after.system).not.toContain("- Ян:");
+    expect(after.system).toBe(before.system);
+    expect(after.tail).toContain("- Мира:");
+    expect(before.tail).toContain("- Ян: Описание Ян.");
+    expect(after.tail).not.toContain("- Ян: Описание Ян.");
+    expect(after.tail).toContain("За кадром");
   });
 
-  it("другой говорящий: префикс меняется (имя в правилах) — это задокументированное ограничение", () => {
-    const forAya = groupTurn(groupMessages(12), aya, { others: [mira, yan] }, groupSession);
-    const forMira = groupTurn(groupMessages(12), mira, { others: [aya, yan] }, groupSession);
-    expect(forMira.system).not.toBe(forAya.system);
+  it("сохраняет байты system + общей истории при смене говорящего и обновлении хроники", async () => {
+    const messages = groupMessages(25);
+    const forAya = groupTurn(messages, aya, { others: [mira, yan] }, groupSession);
+    const forMira = groupTurn([...messages, assistantMessage(25)], mira, { others: [aya, yan] }, {
+      ...groupSession, summary: "Мира добавила событие в хронику.",
+    });
+    expect(forMira.system).toBe(forAya.system);
+    expect(forMira.tail).toContain("Мира добавила событие в хронику.");
+    expect(forMira.tail).toContain("Ты отыгрываешь ТОЛЬКО Мира.");
+    expect(forAya.tail).toContain("Ты отыгрываешь ТОЛЬКО Ая.");
+    await callLLM(openaiConfig, forAya.system, forAya.turns, () => {});
+    await callLLM(openaiConfig, forMira.system, forMira.turns, () => {});
+    const [a, b] = bodies.map(openaiMessages);
+    expect(JSON.stringify(b.slice(0, a.length - 1))).toBe(JSON.stringify(a.slice(0, -1)));
+    expect(b.some((turn) => turn.role === "assistant" && turn.content.startsWith("Мира: "))).toBe(true);
+  });
+
+  it("локальный префикс сохраняется при смене говорящего, отсутствии и OOC", () => {
+    const slice = groupMessages(12);
+    const first = buildPromptParts(aya, groupSession, player, slice, true, { others: [mira, yan] });
+    const second = buildPromptParts(mira, groupSession, player, slice, true, {
+      others: [], absent: [{ character: aya }, { character: yan }],
+    }, true);
+    expect(second.system).toBe(first.system);
+    expect(second.system).toContain("скрытых мыслей и эмоций персонажа");
+    expect(second.turnContext).toContain("За кадром");
+    expect(second.turnContext).toContain(OOC_TURN_INSTRUCTION);
+  });
+
+  it("Gemini сохраняет части группы при добавлении реплики к тому же model-ходу", async () => {
+    const original = [userMessage(1), assistantMessage(2), assistantMessage(3, mira.id, mira.name)];
+    const first = groupTurn(original, aya, { others: [mira, yan] }, groupSession);
+    const next = groupTurn(
+      [...original, assistantMessage(4, yan.id, yan.name)], mira, { others: [aya, yan] }, groupSession
+    );
+    await callLLM(geminiConfig, first.system, first.turns, () => {});
+    await callLLM(geminiConfig, next.system, next.turns, () => {});
+
+    expect(bodies[1].systemInstruction).toEqual(bodies[0].systemInstruction);
+    const [before, after] = bodies.map((body) => body.contents[1]);
+    expect(after.role).toBe("model");
+    expect(after.parts.slice(0, before.parts.length)).toEqual(before.parts);
+    expect(after.parts.at(-1).text).toContain("Ян: ");
+  });
+
+  it("сценарный system содержит только общие правила и видимый слой мира", () => {
+    const withBible = { ...groupSession, scenarioBible: {
+      version: 1 as const,
+      title: "Ночной архив",
+      world: { compass: "Архив", visiblePremise: "Ночная смена", locationNames: [] },
+      rules: { toneAndSpeech: ["Короткие фразы"], pacingAndReveal: [], safetyAndRealism: [] },
+      worldLorebook: [],
+      knowledgeFacts: [{
+        id: "F1", category: "personal_secret" as const, truth: "СКРЫТЫЙ_МАРКЕР",
+        holderIds: [aya.id], hiddenFromIds: [mira.id],
+      }],
+      worldThreads: [],
+    } };
+    const result = groupTurn(groupMessages(12), aya, {
+      others: [{ ...mira, publicSummary: "Архивистка", personality: "ДРУГОЙ_СЕКРЕТ" }],
+    }, withBible);
+    expect(result.system).toContain("Ночная смена");
+    expect(result.system).toContain("Короткие фразы");
+    expect(result.system).not.toContain("SLOW BURN");
+    expect(result.tail).toContain("Мира: Архивистка");
+    expect(result.system).not.toMatch(/СКРЫТЫЙ_МАРКЕР|ДРУГОЙ_СЕКРЕТ/);
+    expect(result.tail).toContain("СКРЫТЫЙ_МАРКЕР");
+    expect(result.tail).not.toContain("ДРУГОЙ_СЕКРЕТ");
+  });
+});
+
+describe("инспектор токенов", () => {
+  it("в режиме тайны рендерит только разбивку и числовые поля API", () => {
+    const output = renderToStaticMarkup(createElement(PromptInspectorModal, {
+      open: true,
+      onClose: () => {},
+      character: { ...aya, systemPrompt: "МАРКЕР_КАРТОЧКИ" },
+      session: baseSession({
+        mysteryMode: true,
+        directorNotes: "МАРКЕР_ЗАМЕТКИ",
+        secretJournal: [{ id: "secret", text: "МАРКЕР_ЖУРНАЛА", createdAt: 0 }],
+      }),
+      userProfile: player,
+      apiConfig: openaiConfig,
+      contextMessages: [{ ...userMessage(1), swipes: ["МАРКЕР_ИСТОРИИ"] }],
+      lastAssistantMessage: { ...assistantMessage(2), innerThought: "МАРКЕР_МЫСЛИ" },
+      lastUsage: {
+        promptTokens: 100, cachedTokens: 75, completionTokens: 9, cacheWriteTokens: 3,
+        model: "МАРКЕР_МОДЕЛИ", timestamp: 0,
+      },
+    }));
+    expect(output).toContain("Лорбук");
+    expect(output).toContain("Итого вход");
+    expect(output).toContain("Факт API");
+    expect(output).toMatch(/75\s*%/);
+    expect(output).not.toMatch(/МАРКЕР_|role="tab"|Копировать/);
   });
 });
 

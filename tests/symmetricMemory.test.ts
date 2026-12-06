@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_STATS } from "../src/types";
 import type { Character, ChatSession, Message, ParticipantMemory } from "../src/types";
 import {
@@ -18,16 +18,20 @@ import {
   isExtractionDue,
   parsePersonalExtraction,
   buildPersonalExtractionPrompt,
+  learnedFactPatch,
+  requestPersonalExtraction,
 } from "../src/services/participantMemory";
 import {
   buildOffscreenPatch,
+  buildOffscreenRelationsDigest,
   isOffscreenTickDue,
   parseOffscreenTickResult,
   resolveTickInterval,
 } from "../src/services/offscreenTick";
-import { reduceScenePatches } from "../src/services/sessionPatch";
+import { reduceScenePatch, reduceScenePatches } from "../src/services/sessionPatch";
 import { parseMetaBlock } from "../src/services/metaParser";
 import { splitLiveSceneReactions } from "../src/services/liveSceneReactions";
+import { unknownFactsForSpeaker } from "../src/services/scenarioProjector";
 
 const makeCharacter = (id: string, name: string): Character =>
   ({
@@ -77,6 +81,104 @@ const makeSession = (
     createdAt: 1,
     updatedAt: 1,
   }) as ChatSession;
+
+describe("раскрытие сценарных фактов в фоновой памяти", () => {
+  const cast = [makeCharacter("c-1", "Ая"), makeCharacter("c-2", "Рин")];
+  const candidateFacts = [
+    { id: "F1", truth: "Сейф пуст с понедельника." },
+    { id: "F2", truth: "Рин подменила ключ." },
+  ];
+  const base = makeSession();
+  const session: ChatSession = {
+    ...base,
+    scenarioBible: {
+      version: 1, title: "Тайна сейфа", world: { compass: "", visiblePremise: "", locationNames: [] },
+      rules: { toneAndSpeech: [], pacingAndReveal: [], safetyAndRealism: [] },
+      knowledgeFacts: candidateFacts.map((fact) => ({
+        ...fact, category: "personal_secret", holderIds: ["c-2"], hiddenFromIds: ["c-1"],
+      })),
+      worldLorebook: [], worldThreads: [],
+    },
+    participantStats: { "c-2": { ...DEFAULT_STATS, trust: 18 } },
+  };
+
+  it("использует один существующий вызов, отбрасывает скопированную тайну и принимает только ID кандидатов", async () => {
+    const fragment = "Рин: Сейф пуст с понедельника.";
+    const response = {
+      privateNotes: ["Местная охрана винит меня.", "Подозрение: РИН ПОДМЕНИЛА КЛЮЧ."],
+      intention: { text: "Узнать, зачем Рин подменила ключ.", scope: "scene" },
+      learnedFactIds: ["F1", "F1", "F99", null],
+    };
+    const candidates = unknownFactsForSpeaker(session, cast[0].id);
+    expect(candidates).toEqual(candidateFacts);
+    expect(unknownFactsForSpeaker(session, cast[1].id)).toEqual([]);
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(response) } }] })}\n\ndata: [DONE]\n\n`, {
+        status: 200, headers: { "content-type": "text/event-stream" },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await requestPersonalExtraction({
+        mode: "openai", baseUrl: "https://polza.ai/api/v1", apiKey: "test", model: "test",
+        temperature: 0.7, contextWindow: 20, streamEnabled: true,
+      }, "Ая", fragment, [], null, undefined, candidates);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0];
+      const prompt = JSON.parse(String(init?.body)).messages.at(-1).content;
+      expect(prompt).toContain(fragment);
+      expect(prompt).toContain(JSON.stringify(candidateFacts));
+      expect(prompt).toContain("только если в ПОСЛЕДНИХ СОБЫТИЯХ СЦЕНЫ");
+      expect(result).toEqual({
+        privateNotes: ["Местная охрана винит меня."], intention: null, learnedFactIds: ["F1"],
+      });
+      if (!result) throw new Error("Экстракция не вернула результат");
+
+      const { update } = reduceScenePatch(session, {
+        sourceKind: "memory_extraction", sourceSnapshotAt: 1,
+        factStatePatch: learnedFactPatch(result, cast[0].id),
+        participantMemoryPatch: { "c-1": { privateNotes: result.privateNotes } },
+      }, { participants: cast });
+      expect(update.factState?.F1).toMatchObject({ status: "revealed", knownByIds: ["c-1"] });
+      expect(update.factState?.F2).toBeUndefined();
+      expect(update.participantMemory?.["c-1"].privateNotes).toEqual(result.privateNotes);
+      expect(update.participantStats).toEqual(session.participantStats);
+      expect(update.currentStats).toEqual(session.currentStats);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("объединяет знания разных участников и отзывает только выбранное знание", () => {
+    const other = makeCharacter("c-3", "Сэм");
+    const state = { ...session, characterIds: ["c-2", other.id] };
+    const context = { participants: [...cast, other] };
+    const manual = { sourceKind: "user_turn" as const, sourceSnapshotAt: 1 };
+    const { update } = reduceScenePatches(state, [
+      { ...manual, factStatePatch: { F1: { knownByIds: ["c-1", "чужой-id"] } } },
+      { ...manual, factStatePatch: { F1: { knownByIds: ["c-3"] } } },
+      { ...manual, factStateForgetPatch: { F1: ["c-1"] } },
+    ], context);
+    expect(update.factState?.F1).toMatchObject({ status: "partially_surfaced", knownByIds: ["c-3"] });
+    const { update: revoked } = reduceScenePatch({ ...state, ...update }, {
+      ...manual, factStateForgetPatch: { F1: ["c-3"] },
+    }, context);
+    expect(revoked.factState?.F1).toMatchObject({ status: "hidden", knownByIds: [] });
+  });
+
+  it("закрывает приватное отношение и во внекадровом промпте", () => {
+    const relation = {
+      id: "private", from: cast[1].id, to: cast[0].id,
+      visibility: "private_to_from" as const, text: "Тайное подозрение", updatedAt: 1,
+    };
+    expect(buildOffscreenRelationsDigest({
+      character: cast[0], characterName: () => "Рин", relations: [relation],
+    })).not.toContain(relation.text);
+    expect(buildOffscreenRelationsDigest({
+      character: cast[1], characterName: () => "Ая", relations: [relation],
+    })).toContain(relation.text);
+  });
+});
 
 describe("симметричная память участников", () => {
   it("клампит заметки и намерение по лимитам", () => {

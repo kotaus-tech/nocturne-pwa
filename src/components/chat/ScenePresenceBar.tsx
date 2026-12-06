@@ -4,11 +4,7 @@ import { Switch } from "../common/Switch";
 import { cn } from "../../utils/cn";
 import type { Character } from "../../types";
 
-/**
- * Стопка аватаров присутствующих в шапке групповой сцены. Отдельная строка
- * присутствия под шапкой съедала место на телефоне, поэтому управление
- * переехало в лист `ScenePresenceSheet`, который открывается этой стопкой.
- */
+/** Открывает подробности присутствия, причины ухода и дистанционные контакты. */
 export function SceneAvatarStack({
   present,
   hasRemoteContact,
@@ -68,6 +64,45 @@ interface ScenePresenceSheetProps {
   /** Идёт генерация — переключатели блокируются. */
   disabled?: boolean;
   onToggle: (character: Character, isPresent: boolean) => void;
+}
+
+export function ScenePresenceBar({
+  cast,
+  present,
+  disabled,
+  onToggle,
+}: Pick<ScenePresenceSheetProps, "cast" | "present" | "disabled" | "onToggle">) {
+  const presentIds = new Set(present.map((character) => character.id));
+  return (
+    <div role="group" aria-label="Присутствие в сцене"
+      className="mx-auto flex max-w-5xl gap-1.5 overflow-x-auto px-2 pb-2 sm:px-4">
+      {cast.map((character) => {
+        const isPresent = presentIds.has(character.id);
+        return (
+          <button
+            key={character.id}
+            type="button"
+            aria-pressed={isPresent}
+            aria-label={`${character.name} в сцене`}
+            disabled={disabled || (isPresent && present.length <= 1)}
+            onClick={() => onToggle(character, !isPresent)}
+            className={cn(
+              "flex min-h-9 max-w-44 shrink-0 items-center gap-1.5 rounded-xl border px-2 text-xs transition-colors disabled:cursor-default",
+              isPresent
+                ? "border-accent/30 bg-accent-soft/50 hover:bg-accent-soft"
+                : "border-white/[0.08] bg-surface-2 hover:bg-surface-3"
+            )}
+          >
+            <Avatar src={character.avatarUrl} name={character.name} size={20} className={cn("shrink-0", !isPresent && "opacity-55")} />
+            <span className="truncate font-medium text-content">{character.name}</span>
+            <span aria-hidden="true" className={cn("shrink-0", isPresent ? "text-delta-up" : "text-content-muted")}>
+              {isPresent ? "В сцене" : "Отошёл"}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /**

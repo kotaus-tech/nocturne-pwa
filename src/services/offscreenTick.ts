@@ -11,6 +11,8 @@ import type {
 } from "../types";
 import { callBackgroundLLM } from "./apiClient";
 import { safeParseJson } from "./memoryEngine";
+import { filterRelationsForSpeaker } from "./scenarioProjector";
+import { newId } from "../utils/id";
 import {
   getParticipantMemory,
   intentionSignature,
@@ -136,7 +138,7 @@ export function buildOffscreenRelationsDigest(params: {
 
   const lines: string[] = [];
 
-  for (const relation of relations ?? []) {
+  for (const relation of filterRelationsForSpeaker(relations ?? [], character.id)) {
     if (relation.from !== character.id && relation.to !== character.id) continue;
     const from = relation.from === character.id ? "она" : characterName(relation.from);
     const to = relation.to
@@ -424,8 +426,25 @@ export function buildOffscreenPatch(input: OffscreenPatchInput): SceneSessionPat
 
   if (result.worldConsequence) {
     if (result.worldConsequence.reveal === "public") {
-      // Объективный след в мире — сразу в общую хронику, доступную всем.
-      patch.summaryPatch = `${summary.trim()}\n${result.worldConsequence.text}`.trim();
+      if (session.chronicleEntries || session.strictPresenceFilter) {
+        // Событие за кадром не было частью открытого разговора в комнате.
+        // Оно остаётся в режиссёрской хронике без автоматической раздачи героям.
+        const texts = !session.chronicleEntries && summary.trim()
+          ? [summary.trim(), result.worldConsequence.text]
+          : [result.worldConsequence.text];
+        patch.chronicleEntriesPatch = {
+          mode: "append",
+          entries: texts.map((text) => ({
+            id: newId(),
+            text,
+            presentCharacterIds: [],
+            fromMessageId: lastMessageId ?? undefined,
+            createdAt: patch.sourceSnapshotAt,
+          })),
+        };
+      } else {
+        patch.summaryPatch = `${summary.trim()}\n${result.worldConsequence.text}`.trim();
+      }
     } else {
       // Личный опыт — только в личный слой совершившего.
       const noteText = result.worldConsequence.text;

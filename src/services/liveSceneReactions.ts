@@ -40,6 +40,28 @@ function normalizeName(value: string): string {
   return value.trim().toLocaleLowerCase("ru-RU").replace(/[^\p{L}\p{N} ]/gu, "");
 }
 
+/** Убирает только явно подписанные чужие строки в конце реплики. */
+export function stripUnauthorizedOtherSpeakerTail(text: string, otherNames: string[]): string {
+  if (otherNames.length === 0) return text;
+  const names = new Set(otherNames.map((name) => name.trim().toLowerCase()).filter(Boolean));
+  const lines = text.split("\n");
+  let end = lines.length;
+  let firstOther = end;
+
+  while (end > 0) {
+    const line = lines[end - 1].trim();
+    if (line) {
+      const match = line.match(/^[—–-]\s*\*\*([^*:：]+?)\s*(?:[:：]\*\*|\*\*\s*[:：])/u)
+        ?? line.match(/^([^*:：]+?)\s*[:：]/u);
+      if (!match || !names.has(match[1].trim().toLowerCase())) break;
+      firstOther = end - 1;
+    }
+    end -= 1;
+  }
+
+  return firstOther === lines.length ? text : lines.slice(0, firstOther).join("\n").trimEnd();
+}
+
 /**
  * Сопоставляет имя из реакции с присутствующими персонажами.
  * Сначала точное совпадение, затем поиск упоминания — терпимо к лёгким

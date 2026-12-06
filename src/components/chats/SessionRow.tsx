@@ -11,6 +11,8 @@ import {
   Pencil,
   Trash2,
   Download,
+  BookOpen,
+  FileText,
   AlertCircle,
   Loader2,
   Pin,
@@ -25,8 +27,10 @@ import {
   renameSession,
 } from "../../utils/sessionActions";
 import { exportChatSession } from "../../utils/chatExport";
+import type { StoryExportFormat } from "../../utils/storyExport";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { PromptDialog } from "../common/PromptDialog";
+import { StoryExportDialog } from "./StoryExportDialog";
 import { cn } from "../../utils/cn";
 import { formatChatListTime } from "../../utils/date";
 
@@ -52,11 +56,12 @@ export function SessionRow({
   onDragStartHandle,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [openUpward, setOpenUpward] = useState(false);
+  const [menuPosition, setMenuPosition] = useState({ openUpward: false, maxHeight: 310 });
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [renameOpen, setRenameOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [storyFormat, setStoryFormat] = useState<StoryExportFormat | null>(null);
 
   const menuId = useId();
   const menuAreaRef = useRef<HTMLDivElement>(null);
@@ -141,7 +146,7 @@ export function SessionRow({
     const trigger = triggerRef.current;
     if (trigger) {
       const triggerRect = trigger.getBoundingClientRect();
-      const scrollContainer = trigger.closest<HTMLElement>("[role='dialog'], main");
+      const scrollContainer = trigger.closest<HTMLElement>(".overflow-y-auto, [role='dialog'], main");
       const containerRect = scrollContainer?.getBoundingClientRect();
 
       const topBoundary = Math.max(0, containerRect?.top ?? 0);
@@ -153,7 +158,8 @@ export function SessionRow({
       const below = bottomBoundary - triggerRect.bottom;
       const above = triggerRect.top - topBoundary;
 
-      setOpenUpward(below < 260 && above > below);
+      const openUpward = below < 310 && above > below;
+      setMenuPosition({ openUpward, maxHeight: Math.max(0, Math.floor((openUpward ? above : below) - 8)) });
     }
 
     setMenuOpen(true);
@@ -177,6 +183,11 @@ export function SessionRow({
 
   const actionClass =
     "flex min-h-10 w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-content-secondary transition-colors hover:bg-surface-3 hover:text-content active:bg-surface-3";
+
+  const openStoryExport = (format: StoryExportFormat) => {
+    closeMenu(true);
+    setStoryFormat(format);
+  };
 
   return (
     <div
@@ -315,10 +326,11 @@ export function SessionRow({
               id={menuId}
               role="group"
               aria-label="Действия с веткой"
+              style={{ maxHeight: menuPosition.maxHeight }}
               className={cn(
-                "absolute right-0 z-30 w-56 rounded-2xl border border-white/[0.08]",
+                "absolute right-0 z-30 w-56 overflow-y-auto overscroll-contain rounded-2xl border border-white/[0.08]",
                 "bg-[#141824]/95 p-1.5 shadow-2xl backdrop-blur-2xl",
-                openUpward ? "bottom-full mb-2" : "top-full mt-2"
+                menuPosition.openUpward ? "bottom-full mb-2" : "top-full mt-2"
               )}
             >
               {/* Кнопка закрепления / открепления */}
@@ -359,6 +371,16 @@ export function SessionRow({
               >
                 <Download size={14} />
                 <span>Экспорт чата (.json)</span>
+              </button>
+
+              <button type="button" className={actionClass} onClick={() => openStoryExport("html")}>
+                <BookOpen size={14} aria-hidden="true" />
+                <span>Скачать для чтения (.html)</span>
+              </button>
+
+              <button type="button" className={actionClass} onClick={() => openStoryExport("md")}>
+                <FileText size={14} aria-hidden="true" />
+                <span>Скачать для анализа (.md)</span>
               </button>
 
               <div className="my-1 border-t border-white/[0.06]" />
@@ -410,6 +432,10 @@ export function SessionRow({
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => runAction(() => deleteSessionCascade(session.id))}
       />
+
+      {storyFormat && (
+        <StoryExportDialog sessionId={session.id} format={storyFormat} onClose={() => setStoryFormat(null)} />
+      )}
     </div>
   );
 }

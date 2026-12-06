@@ -32,7 +32,7 @@ export function renderRoleplayText(raw: string): ReactNode[] {
   return nodes;
 }
 
-function splitByAsterisks(line: string): { text: string; isAction: boolean }[] {
+export function splitByAsterisks(line: string): { text: string; isAction: boolean }[] {
   const parts: { text: string; isAction: boolean }[] = [];
   const regex = /\*([^*]+)\*/g;
   let lastIndex = 0;

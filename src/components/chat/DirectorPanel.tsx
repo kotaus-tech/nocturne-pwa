@@ -82,6 +82,7 @@ import { WALLPAPER_PRESETS } from "../../utils/wallpaperPresets";
 import { prepareImageFile, WALLPAPER_OPTIONS } from "../../utils/image";
 import { PromptDialog } from "../common/PromptDialog";
 import { cn } from "../../utils/cn";
+import { getManualSynopsis, getSynopsisText } from "../../services/sceneChronicle";
 
 interface Props {
   open: boolean;
@@ -575,7 +576,7 @@ export function DirectorPanel({
   const [secretDraft, setSecretDraft] = useState("");
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
   const [confirmedSummary, setConfirmedSummary] = useState<{ previous: string; value: string } | null>(null);
-  const storedSummary = session.summary ?? "";
+  const storedSummary = getSynopsisText(session);
   // Пока live query догоняет запись, показываем уже подтверждённое значение.
   const currentSummary = confirmedSummary?.previous === storedSummary ? confirmedSummary.value : storedSummary;
   const summaryText = summaryDraft ?? currentSummary;
@@ -1073,8 +1074,9 @@ export function DirectorPanel({
   };
 
   const charCount = summaryText.length;
-  const manualSynopsis = session.chronicleEntries?.find((entry) => entry.manual && entry.text.trim());
+  const manualSynopsis = getManualSynopsis(session);
   const synopsisHasLimitedAudience = session.strictPresenceFilter === true && memoryCharacters.length > 1 &&
+    !!manualSynopsis?.text.trim() &&
     memoryCharacters.some(({ id }) => manualSynopsis?.presentCharacterIds?.includes(id) === false);
   const showWallpaper = Boolean(session.wallpaperUrl) && failedWallpaper !== session.wallpaperUrl;
 
@@ -2130,7 +2132,7 @@ export function DirectorPanel({
                     <button
                       type="button"
                       onClick={() => void handleCopySynopsis()}
-                      disabled={!session.summary}
+                       disabled={!storedSummary}
                       className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-surface-2 px-3 py-2 text-xs font-medium text-content-secondary hover:bg-surface-3 disabled:opacity-50"
                     >
                       {summaryCopied ? <Check size={14} className="text-success" /> : <Copy size={14} />}

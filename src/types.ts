@@ -529,6 +529,8 @@ export interface ChatSession {
   memoryExtractedCount?: number;
   title: string;
   summary?: string;
+  /** Авторская версия синопсиса, независимая от пересборки фоновой хроники. */
+  manualSynopsis?: ChronicleEntry;
   chronicleEntries?: ChronicleEntry[];
   storyLog?: StoryLogEntry[];
   directorNotes: string;

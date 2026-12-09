@@ -8,15 +8,32 @@ export function joinChronicleEntries(entries: readonly ChronicleEntry[]): string
   return entries.map((entry) => entry.text.trim()).filter(Boolean).join("\n\n");
 }
 
-type Synopsis = Pick<ChatSession, "summary" | "chronicleEntries">;
+type Synopsis = Pick<ChatSession, "summary" | "manualSynopsis" | "chronicleEntries">;
+
+export function getManualSynopsis(session: Synopsis): ChronicleEntry | undefined {
+  return session.manualSynopsis ?? session.chronicleEntries?.find((entry) => entry.manual);
+}
+
+export function getSynopsisEntries(session: Synopsis): readonly ChronicleEntry[] {
+  const manual = getManualSynopsis(session);
+  const entries = session.chronicleEntries ?? [];
+  return manual ? [manual, ...entries.filter((entry) => !entry.manual && entry.id !== manual.id)] : entries;
+}
+
+export function getSynopsisText(session: Synopsis): string {
+  if (getManualSynopsis(session)) return joinChronicleEntries(getSynopsisEntries(session));
+  return session.summary?.trim() ? session.summary : joinChronicleEntries(session.chronicleEntries ?? []);
+}
 
 export function sameSynopsis(a: Synopsis, b: Synopsis): boolean {
-  return a.summary === b.summary && JSON.stringify(a.chronicleEntries) === JSON.stringify(b.chronicleEntries);
+  return a.summary === b.summary && getManualSynopsis(a)?.id === getManualSynopsis(b)?.id &&
+    JSON.stringify(a.chronicleEntries) === JSON.stringify(b.chronicleEntries);
 }
 
 export function hasUnsyncedSynopsis(session: Synopsis): boolean {
   const entries = session.chronicleEntries;
-  return typeof session.summary === "string" && !!entries?.length && session.summary.trim() !== joinChronicleEntries(entries);
+  const summary = session.summary?.trim();
+  return !getManualSynopsis(session) && !!summary && !!entries?.length && summary !== joinChronicleEntries(entries);
 }
 
 export function firstUncoveredMessage(history: readonly Message[], coveredIds: Iterable<string | undefined>): number {
@@ -38,17 +55,18 @@ function sawSynopsisHistory(speakerId: string, history: readonly Message[]): boo
 
 /** У единого текста нет границ отдельных спанов: разрешаем его только общим свидетелям. */
 export function makeSynopsisEntry(
-  session: Pick<ChatSession, "characterId" | "characterIds" | "chronicleEntries" | "activeCharacterIds">,
+  session: Pick<ChatSession, "characterId" | "characterIds" | "manualSynopsis" | "chronicleEntries" | "activeCharacterIds">,
   text: string,
   history: readonly Message[]
 ): ChronicleEntry {
   const cast = new Set([session.characterId, ...(session.characterIds ?? [])]);
+  const entries = getSynopsisEntries(session);
   return {
     id: newId(),
     text: text.trim(),
     presentCharacterIds: [...cast].filter((id) =>
       session.activeCharacterIds?.includes(id) !== false && sawSynopsisHistory(id, history) &&
-      session.chronicleEntries?.every((entry) => !entry.text.trim() || entry.presentCharacterIds?.includes(id) !== false) !== false
+      entries.every((entry) => !entry.text.trim() || entry.presentCharacterIds?.includes(id) !== false)
     ),
     fromMessageId: history[0]?.id,
     toMessageId: history.at(-1)?.id,
@@ -65,12 +83,12 @@ export function appendExtractedSynopsis(
 ): Synopsis | undefined {
   const clean = text.trim();
   if (!clean || !sameSynopsis(latest, snapshot)) return undefined;
-  if (!latest.chronicleEntries?.length) {
+  if (!getManualSynopsis(latest) && !latest.chronicleEntries?.length) {
     return { summary: [latest.summary, clean].filter(Boolean).join("\n") };
   }
-  const entry = makeSynopsisEntry({ ...latest, chronicleEntries: undefined }, clean, messages);
-  const chronicleEntries = [...latest.chronicleEntries, entry];
-  return { summary: joinChronicleEntries(chronicleEntries), chronicleEntries };
+  const entry = makeSynopsisEntry({ ...latest, manualSynopsis: undefined, chronicleEntries: undefined }, clean, messages);
+  const chronicleEntries = [...(latest.chronicleEntries ?? []), entry];
+  return { summary: getSynopsisText({ ...latest, chronicleEntries }), chronicleEntries };
 }
 
 export function chronicleThroughMessages(entries: readonly ChronicleEntry[], messages: readonly Message[]): ChronicleEntry[] {
@@ -83,18 +101,19 @@ export function chronicleThroughMessages(entries: readonly ChronicleEntry[], mes
 
 /** Для хроники без разметки нужна полная история до фильтрации присутствия. */
 export function projectSceneChronicle(
-  session: Pick<ChatSession, "summary" | "chronicleEntries" | "activeCharacterIds" | "strictPresenceFilter">,
+  session: Synopsis & Pick<ChatSession, "activeCharacterIds" | "strictPresenceFilter">,
   speakerId: string,
   fullHistory?: readonly Message[],
   historyBeforeRegenerate?: readonly Message[]
 ): string {
-  if (session.strictPresenceFilter !== true) return session.summary?.trim() ?? "";
+  if (session.strictPresenceFilter !== true) return getSynopsisText(session).trim();
 
-  if (session.chronicleEntries?.length) {
+  const synopsisEntries = getSynopsisEntries(session);
+  if (synopsisEntries.length) {
     const sourceHistory = historyBeforeRegenerate ?? fullHistory;
     const entries = sourceHistory
-      ? chronicleThroughMessages(session.chronicleEntries, sourceHistory)
-      : session.chronicleEntries;
+      ? chronicleThroughMessages(synopsisEntries, sourceHistory)
+      : synopsisEntries;
     const recent: string[] = [];
     const manual = entries.find((entry) => entry.manual && entry.presentCharacterIds?.includes(speakerId) !== false);
     const manualText = manual?.text.trim() ?? "";
@@ -122,5 +141,5 @@ export function projectSceneChronicle(
   }
 
   if (!fullHistory || historyBeforeRegenerate || session.activeCharacterIds?.includes(speakerId) === false) return "";
-  return sawSynopsisHistory(speakerId, fullHistory) ? session.summary?.trim() ?? "" : "";
+  return sawSynopsisHistory(speakerId, fullHistory) ? getSynopsisText(session).trim() : "";
 }

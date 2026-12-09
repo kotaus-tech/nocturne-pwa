@@ -33,7 +33,7 @@ import {
 } from "./utils/backupCrypto";
 import { newId } from "./utils/id";
 import { sanitizeStoredBlueprint } from "./services/v2/schema";
-import { chronicleThroughMessages, joinChronicleEntries } from "./services/sceneChronicle";
+import { chronicleThroughMessages, getManualSynopsis, getSynopsisText, joinChronicleEntries } from "./services/sceneChronicle";
 import {
   sanitizeIntention,
   sanitizePrivateNotes,
@@ -968,6 +968,7 @@ export function sanitizeSession(raw: Partial<ChatSession>): ChatSession {
     ),
     title: typeof raw?.title === "string" && raw.title.trim() ? raw.title : "Новая ветка",
     summary: typeof raw?.summary === "string" ? raw.summary : "",
+    ...(isRecord(raw.manualSynopsis) ? { manualSynopsis: sanitizeChronicleEntries([{ ...raw.manualSynopsis, manual: true }])?.[0] } : {}),
     chronicleEntries: sanitizeChronicleEntries(raw?.chronicleEntries),
     storyLog: sanitizeStoryLog(raw?.storyLog),
     directorNotes: typeof raw?.directorNotes === "string" ? raw.directorNotes : "",
@@ -1267,6 +1268,11 @@ export async function importBackup(
     .map((session: ChatSession) => {
       const messages = sanitizedMessages.filter((message: Message) => message.sessionId === session.id);
       const restored = sanitizeParticipantMemoryPointers(session, messages);
+      const manual = getManualSynopsis(restored);
+      if (manual) {
+        const chronicleEntries = chronicleThroughMessages((restored.chronicleEntries ?? []).filter((entry) => !entry.manual), messages);
+        return { ...restored, manualSynopsis: manual, chronicleEntries, summary: getSynopsisText({ manualSynopsis: manual, chronicleEntries }) };
+      }
       if (!restored.chronicleEntries?.length) return restored;
       const entries = chronicleThroughMessages(restored.chronicleEntries, messages);
       return entries.length === restored.chronicleEntries.length

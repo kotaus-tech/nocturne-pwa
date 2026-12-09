@@ -1,4 +1,5 @@
 import type { ChatSession } from "../types";
+import { getSynopsisText } from "./sceneChronicle";
 
 export const MYSTERY_TOASTS_LOCKED_HINT =
   "Заблокировано режимом тайны. Выключите режим, чтобы менять.";
@@ -31,9 +32,9 @@ export function canShowRelationshipToasts(
 
 /** Копирование синопсиса берёт текст из данных сессии, а не из DOM. */
 export async function copySynopsisFromSession(
-  session: Pick<ChatSession, "summary">
+  session: Pick<ChatSession, "summary" | "manualSynopsis" | "chronicleEntries">
 ): Promise<boolean> {
-  const text = session.summary ?? "";
+  const text = getSynopsisText(session);
   if (!text) return false;
   try {
     await navigator.clipboard.writeText(text);

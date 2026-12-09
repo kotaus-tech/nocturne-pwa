@@ -1,4 +1,4 @@
-import type { ChatSession, Message } from "../types";
+import type { ChatSession, ChronicleEntry, Message } from "../types";
 
 interface SessionGraphIds {
   newSessionId: string;
@@ -36,6 +36,12 @@ export function remapSessionGraph(
   ];
   const leaderId = characterId(session.characterId);
   const bible = session.scenarioBible;
+  const remapChronicleEntry = (entry: ChronicleEntry): ChronicleEntry => ({
+    ...entry,
+    presentCharacterIds: characterIds(entry.presentCharacterIds),
+    fromMessageId: entry.fromMessageId && messageId(entry.fromMessageId),
+    toMessageId: entry.toMessageId && messageId(entry.toMessageId),
+  });
 
   return {
     session: {
@@ -66,12 +72,8 @@ export function remapSessionGraph(
         ...entry,
         sourceMessageId: entry.sourceMessageId && messageId(entry.sourceMessageId),
       })),
-      chronicleEntries: session.chronicleEntries?.map((entry) => ({
-        ...entry,
-        presentCharacterIds: characterIds(entry.presentCharacterIds),
-        fromMessageId: entry.fromMessageId && messageId(entry.fromMessageId),
-        toMessageId: entry.toMessageId && messageId(entry.toMessageId),
-      })),
+      ...(session.manualSynopsis ? { manualSynopsis: remapChronicleEntry(session.manualSynopsis) } : {}),
+      chronicleEntries: session.chronicleEntries?.map(remapChronicleEntry),
       scenarioBible: bible && {
         ...bible,
         knowledgeFacts: bible.knowledgeFacts.map((fact) => ({

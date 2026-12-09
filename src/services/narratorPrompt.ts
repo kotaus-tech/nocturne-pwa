@@ -2,6 +2,7 @@ import type { Character, ChatSession, Message, UserProfile } from "../types";
 import { activateLorebook } from "./lorebookEngine";
 import { isNarrativeMetaHidden, NARRATIVE_POV_INSTRUCTION } from "./narrativePov";
 import { journalPromptBlock } from "./secretChannel";
+import { getSynopsisText } from "./sceneChronicle";
 
 /**
  * Системный промпт для «ответь за меня» (кнопки «открыто» и «тайно»).
@@ -52,8 +53,9 @@ export function buildNarratorSystemPrompt(params: {
     );
   }
 
-  if (session.summary?.trim()) {
-    parts.push(`### СЮЖЕТНЫЙ КОНТЕКСТ\n${session.summary.trim()}`);
+  const synopsis = getSynopsisText(session);
+  if (synopsis) {
+    parts.push(`### СЮЖЕТНЫЙ КОНТЕКСТ\n${synopsis}`);
   }
 
   if (session.directorNotes?.trim()) {

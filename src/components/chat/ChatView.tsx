@@ -78,7 +78,7 @@ import {
   requestSegmentedChronicle,
   type PresenceSpan,
 } from "../../services/participantMemory";
-import { appendExtractedSynopsis, firstUncoveredMessage, joinChronicleEntries, makeSynopsisEntry, projectSceneChronicle, sameSynopsis } from "../../services/sceneChronicle";
+import { appendExtractedSynopsis, firstUncoveredMessage, getManualSynopsis, getSynopsisEntries, getSynopsisText, joinChronicleEntries, makeSynopsisEntry, projectSceneChronicle, sameSynopsis } from "../../services/sceneChronicle";
 import {
   buildOffscreenPatch,
   buildOffscreenRelationsDigest,
@@ -1819,7 +1819,7 @@ export function ChatView({
 
       // 2. Нейтральная хроника: обновляем синопсис от третьего лица,
       //    только когда накопилось достаточно новых реплик.
-      const coveredThrough = new Set(freshSession.chronicleEntries?.map(({ toMessageId }) => toMessageId));
+      const coveredThrough = new Set(getSynopsisEntries(freshSession).map(({ toMessageId }) => toMessageId));
       const cursor = chronicleCursor.current?.sessionId === freshSession.id ? chronicleCursor.current : null;
       if (cursor?.processedId) coveredThrough.add(cursor.processedId);
       const firstNewMessage = firstUncoveredMessage(freshMessages, coveredThrough);
@@ -2008,6 +2008,7 @@ export function ChatView({
         absentReasons: {},
         relations: [],
         summary: "",
+        manualSynopsis: undefined,
         chronicleEntries: undefined,
         storyLog: [],
         extractedFacts: [],
@@ -2759,7 +2760,7 @@ export function ChatView({
       };
     }
 
-    const start = firstUncoveredMessage(freshAll, sessionAtStart.chronicleEntries?.map(({ toMessageId }) => toMessageId) ?? []);
+    const start = firstUncoveredMessage(freshAll, getSynopsisEntries(sessionAtStart).map(({ toMessageId }) => toMessageId));
     const targetMessages = characterView(freshAll.slice(start)).slice(-20);
     if (!targetMessages.length) {
       return { facts: 0, diaryEntries: 0, hasSceneEvent: false, scope: "solo", skippedReason: "После синопсиса пока нет новых реплик." };
@@ -2846,8 +2847,8 @@ export function ChatView({
     if (!session || !apiConfig || !character || !userProfile) return null;
     const snapshot = await readSessionWithSynopsis(session.id);
     if (!snapshot) return null;
-    const previousSummary = (snapshot.summary ?? "").trim();
-    const manual = snapshot.chronicleEntries?.find((entry) => entry.manual);
+    const previousSummary = getSynopsisText(snapshot);
+    const manual = getManualSynopsis(snapshot);
 
     if (isGroupScene) {
       const freshMessages = await db.messages
@@ -2865,9 +2866,8 @@ export function ChatView({
         );
       }
 
-      const replacement = manual ? [manual, ...entries] : entries;
-      const summaryText = joinChronicleEntries(replacement);
-      await commitChronicle(snapshot, spans, start, freshMessages.length, replacement, "replace");
+      const summaryText = joinChronicleEntries(manual ? [manual, ...entries] : entries);
+      await commitChronicle(snapshot, spans, start, freshMessages.length, entries, "replace");
       const processedId = freshMessages[freshMessages.length - 1].id;
       chronicleCursor.current = { sessionId: snapshot.id, attemptedId: processedId, processedId };
       return { summary: summaryText, changed: summaryText !== previousSummary };
@@ -2907,9 +2907,9 @@ export function ChatView({
           const entry = makeSynopsisEntry({ ...latest, chronicleEntries: generated }, freshSummary, history);
           entry.fromMessageId = generated[0].fromMessageId;
           entry.toMessageId = generated.at(-1)?.toMessageId;
-          chronicleEntries = manual ? [manual, entry] : [entry];
+          chronicleEntries = [entry];
         }
-        const summary = chronicleEntries?.length ? joinChronicleEntries(chronicleEntries) : freshSummary.trim();
+        const summary = chronicleEntries?.length ? getSynopsisText({ manualSynopsis: manual, chronicleEntries }) : freshSummary.trim();
         await db.sessions.update(latest.id, { summary, chronicleEntries, updatedAt: Date.now() });
         return summary;
       });

@@ -12,7 +12,7 @@ import { META_PROTOCOL_INSTRUCTION } from "./metaParser";
 import { isNarrativeMetaHidden, NARRATIVE_POV_INSTRUCTION } from "./narrativePov";
 import { journalPromptBlock } from "./secretChannel";
 import { isPlayerOocMessage, OOC_TURN_INSTRUCTION } from "./turnDirectives";
-import { projectSceneChronicle } from "./sceneChronicle";
+import { getSynopsisText, projectSceneChronicle } from "./sceneChronicle";
 import {
   activateWorldLore,
   filterRelationsForSpeaker,
@@ -417,7 +417,7 @@ export function buildPromptParts(
   // отдельно в блоке «ТВОЯ ЛИЧНАЯ ПАМЯТЬ».
   const chronicle = isGroupPrompt
     ? projectSceneChronicle(session, character.id, group?.chronicleHistory, group?.historyBeforeRegenerate)
-    : session.summary?.trim();
+    : getSynopsisText(session);
   if (chronicle) {
     if (isGroupPrompt) {
       dynamicParts.push(

@@ -6,7 +6,7 @@ import { parseChatBundle, saveImportedSession } from "../src/utils/chatExport";
 import { parseCharacterBundle, saveImportedCharacterBundle } from "../src/utils/characterExport";
 import { cloneSession, readSessionWithSynopsis, rewindToMessage, saveSessionSynopsis } from "../src/utils/sessionActions";
 import { remapSessionGraph } from "../src/utils/sessionGraph";
-import { appendExtractedSynopsis, firstUncoveredMessage, projectSceneChronicle, sameSynopsis } from "../src/services/sceneChronicle";
+import { appendExtractedSynopsis, firstUncoveredMessage, getSynopsisEntries, getSynopsisText, projectSceneChronicle, sameSynopsis } from "../src/services/sceneChronicle";
 import { reduceScenePatch } from "../src/services/sessionPatch";
 import { buildPromptParts } from "../src/services/promptBuilder";
 import { buildOffscreenPatch } from "../src/services/offscreenTick";
@@ -215,13 +215,13 @@ describe("перепривязка графа ветки", () => {
     await saveSessionSynopsis(session.id, "Исправленная версия сцены.");
     const { session: saved } = await loadGraph(session.id);
     expect(sameSynopsis(saved, before)).toBe(false);
-    expect(saved.chronicleEntries).toEqual([expect.objectContaining({
+    expect(saved.manualSynopsis).toMatchObject({
       manual: true, text: "Исправленная версия сцены.", toMessageId: "m2", presentCharacterIds: [leader.id, other.id],
-    })]);
+    });
 
     const next = { ...messages[0], id: "m3", timestamp: 3 };
     const history = [...messages, next];
-    expect(firstUncoveredMessage(history, saved.chronicleEntries!.map(({ toMessageId }) => toMessageId))).toBe(2);
+    expect(firstUncoveredMessage(history, getSynopsisEntries(saved).map(({ toMessageId }) => toMessageId))).toBe(2);
     const parts = buildPromptParts(other, saved, { name: "Игрок", avatarUrl: "", personaDescription: "" }, history, false, {
       others: [leader], chronicleHistory: history,
     });
@@ -246,9 +246,9 @@ describe("перепривязка графа ветки", () => {
     await db.messages.bulkAdd(messages);
     const healed = (await readSessionWithSynopsis(session.id))!;
     expect(healed.summary).toBe("Правка из прежней версии.");
-    expect(healed.chronicleEntries).toEqual([expect.objectContaining({
+    expect(healed.manualSynopsis).toMatchObject({
       manual: true, text: healed.summary, presentCharacterIds: [],
-    })]);
+    });
     expect(projectSceneChronicle(healed, other.id, messages)).toBe("");
     expect(await readSessionWithSynopsis(session.id)).toEqual(healed);
   });
@@ -280,13 +280,56 @@ describe("перепривязка графа ветки", () => {
     await importBackup(JSON.parse(JSON.stringify(await exportBackup())));
     const { session: saved } = await loadGraph(session.id);
     expect(saved.summary).toBe("");
-    expect(saved.chronicleEntries).toEqual([expect.objectContaining({ manual: true, text: "", toMessageId: "m2" })]);
+    expect(saved.manualSynopsis).toMatchObject({ manual: true, text: "", toMessageId: "m2" });
     expect(appendExtractedSynopsis(saved, old, "Пересказ старых событий.", messages)).toBeUndefined();
     const next = { ...messages[0], id: "m3", timestamp: 3 };
-    expect(firstUncoveredMessage([...messages, next], saved.chronicleEntries!.map(({ toMessageId }) => toMessageId))).toBe(2);
+    expect(firstUncoveredMessage([...messages, next], getSynopsisEntries(saved).map(({ toMessageId }) => toMessageId))).toBe(2);
     const append = appendExtractedSynopsis(saved, saved, "Новое событие.", [next]);
     expect(append?.summary).toBe("Новое событие.");
-    expect(append?.chronicleEntries?.[0]).toEqual(saved.chronicleEntries?.[0]);
+    expect(append?.chronicleEntries?.map(({ text }) => text)).toEqual(["Новое событие."]);
+  });
+
+  it("сохраняет ручной текст при пустой пересборке и восстановлении фоновой хроники", async () => {
+    const text = "РУЧНОЙ ТЕКСТ ДО ОТВЕТА";
+    const next = { ...messages[0], id: "m3", timestamp: 3 };
+    await db.sessions.add({ ...session, activeCharacterIds: undefined, summary: "", chronicleEntries: [] });
+    await db.messages.bulkAdd(messages);
+    await saveSessionSynopsis(session.id, text);
+    await db.messages.add(next);
+
+    const saved = (await db.sessions.get(session.id))!;
+    const context = { participants: [leader, other], history: [...messages, next] };
+    const emptyResult = reduceScenePatch(saved, {
+      sourceKind: "memory_extraction", sourceSnapshotAt: 4, chronicleEntriesPatch: { mode: "replace", entries: [] },
+    }, context).update;
+    expect(emptyResult.summary).toBe(text);
+
+    // Устаревший код или другая вкладка могут очистить сгенерированные поля.
+    await db.sessions.update(session.id, { summary: "", chronicleEntries: [] });
+    expect(getSynopsisText((await db.sessions.get(session.id))!)).toBe(text);
+    const healed = (await readSessionWithSynopsis(session.id))!;
+    expect(healed.summary).toBe(text);
+    expect(firstUncoveredMessage(context.history, getSynopsisEntries(healed).map((entry) => entry.toMessageId))).toBe(2);
+    const after = reduceScenePatch(healed, {
+      sourceKind: "memory_extraction", sourceSnapshotAt: 5,
+      chronicleEntriesPatch: { mode: "append", entries: [{ id: "new", text: "Только новое событие.", toMessageId: "m3", createdAt: 5 }] },
+    }, context).update;
+    await db.sessions.update(session.id, after);
+    expect((await loadGraph(session.id)).session.summary).toBe(`${text}\n\nТолько новое событие.`);
+  });
+
+  it("переносит уже сохранённую ручную запись из прежнего формата, даже когда строка синопсиса пуста", async () => {
+    const manual = { ...session.chronicleEntries![0], manual: true as const, text: "Сохранившийся ручной текст." };
+    await db.sessions.add({ ...session, summary: "", chronicleEntries: [manual] });
+    await db.messages.bulkAdd(messages);
+    const repaired = (await readSessionWithSynopsis(session.id))!;
+    expect(repaired.summary).toBe(manual.text);
+    expect(repaired.manualSynopsis).toEqual(manual);
+    expect(repaired.chronicleEntries).toEqual([]);
+    const clone = await cloneSession(repaired);
+    const cloned = await loadGraph(clone.id);
+    expect(cloned.session.manualSynopsis?.toMessageId).toBe(cloned.messages[1].id);
+    expect(cloned.session.manualSynopsis?.text).toBe(manual.text);
   });
 
   it("переносит граф с новым владельцем и при импорте полного архива персонажа", async () => {

@@ -22,7 +22,7 @@ import {
 } from "./groupScene";
 import { newId } from "../utils/id";
 import { MIN_WORLD_CLUE_COOLDOWN } from "./scenarioProjector";
-import { hasUnsyncedSynopsis, joinChronicleEntries, makeSynopsisEntry } from "./sceneChronicle";
+import { getManualSynopsis, hasUnsyncedSynopsis, joinChronicleEntries, makeSynopsisEntry } from "./sceneChronicle";
 
 /**
  * Единая шина изменений состояния групповой ветки (ТЗ §2.6, §10).
@@ -69,6 +69,7 @@ interface Draft {
   currentStats: ChatSession["currentStats"];
   participantStats: Record<string, ChatSession["currentStats"]>;
   summary: string;
+  manualSynopsis: ChatSession["manualSynopsis"];
   chronicleEntries: ChatSession["chronicleEntries"];
   participantMemory: Record<string, ParticipantMemory>;
   scenarioBible: ChatSession["scenarioBible"];
@@ -96,6 +97,7 @@ function makeDraft(session: ChatSession): Draft {
       ])
     ),
     summary: session.summary ?? "",
+    manualSynopsis: session.manualSynopsis,
     chronicleEntries: session.chronicleEntries,
     participantMemory: deepCopyMemory(session.participantMemory ?? {}),
     scenarioBible: session.scenarioBible,
@@ -452,20 +454,26 @@ function applyPatchToDraft(
 
   if (patch.chronicleEntriesPatch && !offscreenPatchIsStale(draft, patch)) {
     const { mode, entries } = patch.chronicleEntriesPatch;
-    let existing = mode === "append" ? draft.chronicleEntries ?? [] : [];
+    const manual = getManualSynopsis(draft);
+    let existing = mode === "append" ? (draft.chronicleEntries ?? []).filter((entry) => !entry.manual) : [];
     const unsynced = mode === "append" && hasUnsyncedSynopsis(draft);
-    if (unsynced || (mode === "append" && existing.length === 0 && draft.summary.trim())) {
+    draft.manualSynopsis = manual;
+    if (unsynced || (mode === "append" && !manual && existing.length === 0 && draft.summary.trim())) {
       const legacy = makeSynopsisEntry(draft, draft.summary, context.history ?? []);
-      if (unsynced) legacy.manual = true;
       if (!context.history) legacy.presentCharacterIds = [];
-      existing = [legacy];
+      if (unsynced) {
+        draft.manualSynopsis = { ...legacy, manual: true };
+        existing = [];
+      } else {
+        existing = [legacy];
+      }
     }
     const merged = new Map(existing.map((entry) => [entry.id, entry]));
     for (const entry of entries) {
-      if (!merged.has(entry.id)) merged.set(entry.id, entry);
+      if (!entry.manual && entry.id !== draft.manualSynopsis?.id && !merged.has(entry.id)) merged.set(entry.id, entry);
     }
     draft.chronicleEntries = [...merged.values()];
-    draft.summary = joinChronicleEntries(draft.chronicleEntries);
+    draft.summary = joinChronicleEntries(draft.manualSynopsis ? [draft.manualSynopsis, ...draft.chronicleEntries] : draft.chronicleEntries);
   }
 
   applySceneShift(draft, patch);
@@ -557,6 +565,7 @@ export function reduceScenePatches(
       ...(draft.chronicleEntries !== session.chronicleEntries
         ? { chronicleEntries: draft.chronicleEntries, summary: draft.summary }
         : {}),
+      ...(draft.manualSynopsis !== session.manualSynopsis ? { manualSynopsis: draft.manualSynopsis } : {}),
       participantMemory: draft.participantMemory,
       liveScene: draft.settings.liveScene,
       offscreenLifeEnabled: draft.settings.offscreenLifeEnabled,

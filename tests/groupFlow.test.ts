@@ -265,6 +265,17 @@ describe("хроника с привязкой к присутствию", () =>
     }, aya.id)).toHaveLength(2500);
   });
 
+  it("держит ручную основу в контексте после многих автоматических дополнений", () => {
+    const manual = { id: "edit", text: "РУЧНАЯ_ВЕРСИЯ", manual: true as const, presentCharacterIds: [aya.id], createdAt: 1 };
+    const episodes = Array.from({ length: 25 }, (_, index) => ({ id: `next-${index}`, text: `Эпизод ${index}`, createdAt: index + 2 }));
+    const current = { ...session, strictPresenceFilter: true, chronicleEntries: [manual, ...episodes] };
+    const seen = projectSceneChronicle(current, aya.id).split("\n\n");
+    expect(seen).toHaveLength(20);
+    expect(seen[0]).toBe("РУЧНАЯ_ВЕРСИЯ");
+    expect(seen.at(-1)).toBe("Эпизод 24");
+    expect(projectSceneChronicle(current, mira.id)).not.toContain(manual.text);
+  });
+
   it("берёт текстовый фолбэк только для одного спана и отвергает опасные индексы", () => {
     const fallback = parseSegmentedChronicle("Они поговорили наедине.", [spans[1]]);
     expect(fallback?.[0]).toMatchObject({

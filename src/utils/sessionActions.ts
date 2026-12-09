@@ -11,7 +11,37 @@ import type {
 import { emptyParticipantMemory } from "../services/groupScene";
 import { pruneOrphanEntries } from "../services/secretChannel";
 import { mysteryModePatch } from "../services/mysteryMode";
-import { chronicleThroughMessages, joinChronicleEntries } from "../services/sceneChronicle";
+import { chronicleThroughMessages, hasUnsyncedSynopsis, joinChronicleEntries, makeSynopsisEntry } from "../services/sceneChronicle";
+
+/** Сохраняет единый текст и его границу в истории одним обновлением ветки. */
+async function writeSessionSynopsis(session: ChatSession, summary: string): Promise<ChatSession> {
+  const history = await db.messages.where("sessionId").equals(session.id).sortBy("timestamp");
+  const entry = makeSynopsisEntry(session, summary, history);
+  const update = {
+    summary: entry.text,
+    chronicleEntries: [{ ...entry, manual: true as const }],
+  };
+  await db.sessions.update(session.id, update);
+  return { ...session, ...update };
+}
+
+export async function saveSessionSynopsis(sessionId: string, summary: string): Promise<void> {
+  await db.transaction("rw", db.sessions, db.messages, async () => {
+    const session = await db.sessions.get(sessionId);
+    if (!session) throw new Error("Ветка недоступна.");
+    await writeSessionSynopsis(session, summary);
+  });
+}
+
+/** Подхватывает ручную правку из старой версии, писавшей только поле summary. */
+export async function readSessionWithSynopsis(sessionId: string): Promise<ChatSession | undefined> {
+  const session = await db.sessions.get(sessionId);
+  if (!session || !hasUnsyncedSynopsis(session)) return session;
+  return db.transaction("rw", db.sessions, db.messages, async () => {
+    const latest = await db.sessions.get(sessionId);
+    return latest && hasUnsyncedSynopsis(latest) ? writeSessionSynopsis(latest, latest.summary ?? "") : latest;
+  });
+}
 
 export interface CreateSessionOptions {
   /** Сохранить персонажа вместе с веткой (используется импортом Text DNA). */

@@ -905,12 +905,13 @@ function sanitizeChronicleEntries(raw: unknown): ChronicleEntry[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const entries = new Map<string, ChronicleEntry>();
   for (const entry of raw) {
-    if (!isRecord(entry) || typeof entry.text !== "string" || !entry.text.trim()) continue;
+    if (!isRecord(entry) || typeof entry.text !== "string" || (!entry.text.trim() && entry.manual !== true)) continue;
     const id = optionalString(entry.id)?.trim() || newId();
     if (entries.has(id)) continue;
     entries.set(id, {
       id,
       text: entry.text.trim(),
+      ...(entry.manual === true ? { manual: true } : {}),
       presentCharacterIds: entry.presentCharacterIds === undefined
         ? undefined
         : sanitizeCharacterIds(entry.presentCharacterIds),

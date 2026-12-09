@@ -339,7 +339,6 @@ describe("offscreen tick", () => {
       },
       turnsAbsent: 6,
       lastMessageId: "m-6",
-      summary: "",
     });
 
     expect(patch.participantMemoryPatch?.["c-2"]?.privateNotes).toBeUndefined();

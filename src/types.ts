@@ -285,8 +285,6 @@ export interface SceneSessionPatch {
     leader?: RelationshipStats;
     participants?: Record<string, RelationshipStats>;
   };
-  /** Обновлённая нейтральная хроника (заменяет текущую целиком). */
-  summaryPatch?: string;
   chronicleEntriesPatch?: { mode: "append" | "replace"; entries: ChronicleEntry[] };
   /** Настройки режиссёра, связанные с этой шиной состояния. */
   settingsPatch?: {
@@ -477,6 +475,8 @@ export interface ScenarioTemplate {
 export interface ChronicleEntry {
   id: string;
   text: string;
+  /** Ручная основа синопсиса. Пустая запись помечает намеренную очистку. */
+  manual?: true;
   /** Кто физически присутствовал в сцене во время этого фрагмента. undefined = все участники (legacy). */
   presentCharacterIds?: string[];
   fromMessageId?: string;

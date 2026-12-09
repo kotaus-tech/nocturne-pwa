@@ -573,19 +573,18 @@ export function DirectorPanel({
   const secretJournal: SecretEntry[] = session.secretJournal ?? [];
   const [editingSecretId, setEditingSecretId] = useState<string | null>(null);
   const [secretDraft, setSecretDraft] = useState("");
-  const [summaryText, setSummaryText] = useState(session.summary || "");
+  const [summaryDraft, setSummaryDraft] = useState<string | null>(null);
+  const [confirmedSummary, setConfirmedSummary] = useState<{ previous: string; value: string } | null>(null);
+  const storedSummary = session.summary ?? "";
+  // Пока live query догоняет запись, показываем уже подтверждённое значение.
+  const currentSummary = confirmedSummary?.previous === storedSummary ? confirmedSummary.value : storedSummary;
+  const summaryText = summaryDraft ?? currentSummary;
   const [isSummarySaved, setIsSummarySaved] = useState(false);
   const [savingSummary, setSavingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   /** Итог актуализации: раньше успех был неотличим от «ничего не произошло». */
   const [summaryNotice, setSummaryNotice] = useState<string | null>(null);
   const [compressing, setCompressing] = useState(false);
-  /**
-   * Последнее значение синопсиса, пришедшее извне (из ветки). Нужно, чтобы
-   * показать результат фоновой хроники и при этом не затирать текст, который
-   * пользователь правит прямо сейчас.
-   */
-  const lastExternalSummaryRef = useRef(session.summary || "");
 
   const [thoughtMode, setThoughtMode] = useState<ThoughtMode>(session.thoughtMode || "censor");
   const [dynamicEvents, setDynamicEvents] = useState(!!session.dynamicEvents);
@@ -844,8 +843,13 @@ export function DirectorPanel({
   }, [session.directorNotes]);
 
   useEffect(() => {
-    setSummaryText(session.summary || "");
-  }, [session.summary]);
+    setSummaryDraft(null);
+    setConfirmedSummary(null);
+  }, [session.id]);
+
+  useEffect(() => {
+    if (confirmedSummary && confirmedSummary.previous !== storedSummary) setConfirmedSummary(null);
+  }, [confirmedSummary, storedSummary]);
 
   useEffect(() => {
     setThoughtMode(session.thoughtMode || "censor");
@@ -999,18 +1003,6 @@ export function DirectorPanel({
     else await db.sessions.update(session.id, { realisticPacing: next });
   };
 
-  useEffect(() => {
-    const external = session.summary || "";
-    if (external === lastExternalSummaryRef.current) return;
-
-    const previous = lastExternalSummaryRef.current;
-    lastExternalSummaryRef.current = external;
-
-    // Показываем внешнее обновление (фоновая хроника, другая кнопка), но
-    // оставляем нетронутым текст, который пользователь набирает вручную.
-    setSummaryText((current) => (current === previous ? external : current));
-  }, [session.summary]);
-
   const handleSaveSummaryManual = async () => {
     if (!onUpdateSummary || savingSummaryRef.current) return;
     const revision = summaryRevisionRef.current;
@@ -1020,9 +1012,12 @@ export function DirectorPanel({
     setIsSummarySaved(false);
 
     try {
-      await onUpdateSummary(summaryText.trim());
-      lastExternalSummaryRef.current = summaryText.trim();
-      if (mountedRef.current && revision === summaryRevisionRef.current) {
+      const saved = summaryText.trim();
+      await onUpdateSummary(saved);
+      if (!mountedRef.current) return;
+      setConfirmedSummary({ previous: storedSummary, value: saved });
+      if (revision === summaryRevisionRef.current) {
+        setSummaryDraft(null);
         setIsSummarySaved(true);
         savedTimerRef.current = setTimeout(() => {
           if (mountedRef.current) setIsSummarySaved(false);
@@ -1049,15 +1044,11 @@ export function DirectorPanel({
         const result = await onRefreshSummary();
 
         if (mountedRef.current && result) {
-          // Сразу показываем свежий текст: раньше поле оставалось со старым
-          // содержимым, и успешная актуализация выглядела как «ничего не
-          // произошло» (а кнопка «Сохранить» могла вернуть старый текст).
-          lastExternalSummaryRef.current = result.summary;
-          setSummaryText(result.summary);
+          setConfirmedSummary({ previous: storedSummary, value: result.summary });
           setSummaryNotice(
             result.changed
               ? `Синопсис обновлён: ${result.summary.length} символов.`
-              : "Модель вернула прежний текст: объективных изменений в истории не нашлось."
+              : "Синопсис остался прежним."
           );
         }
       } else {
@@ -1082,6 +1073,9 @@ export function DirectorPanel({
   };
 
   const charCount = summaryText.length;
+  const manualSynopsis = session.chronicleEntries?.find((entry) => entry.manual && entry.text.trim());
+  const synopsisHasLimitedAudience = session.strictPresenceFilter === true && memoryCharacters.length > 1 &&
+    memoryCharacters.some(({ id }) => manualSynopsis?.presentCharacterIds?.includes(id) === false);
   const showWallpaper = Boolean(session.wallpaperUrl) && failedWallpaper !== session.wallpaperUrl;
 
   return (
@@ -2099,7 +2093,7 @@ export function DirectorPanel({
                   value={summaryText}
                   onChange={(e) => {
                     summaryRevisionRef.current += 1;
-                    setSummaryText(e.target.value);
+                    setSummaryDraft(e.target.value);
                     setIsSummarySaved(false);
                     setSummaryError(null);
                   }}
@@ -2107,12 +2101,18 @@ export function DirectorPanel({
                 />
                 )}
 
+                {!mystery && synopsisHasLimitedAudience && (
+                  <p className="mt-2 text-xs text-content-muted">
+                    Фильтр присутствия передаёт ручной синопсис только персонажам, которым доступна вся описанная история.
+                  </p>
+                )}
+
                 <div className="mt-2.5 flex flex-wrap gap-2">
                   {!mystery && (
                   <button
                     type="button"
                     onClick={() => void handleSaveSummaryManual()}
-                    disabled={savingSummary || summaryText === (session.summary || "")}
+                    disabled={savingSummary || summaryText.trim() === currentSummary.trim()}
                     className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-surface-2 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-surface-3 disabled:opacity-40"
                   >
                     {savingSummary ? (

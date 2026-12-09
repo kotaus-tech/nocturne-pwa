@@ -357,8 +357,6 @@ export interface OffscreenPatchInput {
   result: OffscreenTickResult;
   turnsAbsent: number;
   lastMessageId: string | null;
-  /** Текущая общая хроника — для дополнения публичным следом. */
-  summary: string;
 }
 
 /**
@@ -366,7 +364,7 @@ export interface OffscreenPatchInput {
  * независимо от того, что вернула модель (ТЗ §4.6, §6.4).
  */
 export function buildOffscreenPatch(input: OffscreenPatchInput): SceneSessionPatch {
-  const { session, character, memory, turnsAbsent, lastMessageId, summary } = input;
+  const { session, character, memory, turnsAbsent, lastMessageId } = input;
   let { result } = input;
 
   const interval = resolveTickInterval(session);
@@ -426,25 +424,18 @@ export function buildOffscreenPatch(input: OffscreenPatchInput): SceneSessionPat
 
   if (result.worldConsequence) {
     if (result.worldConsequence.reveal === "public") {
-      if (session.chronicleEntries || session.strictPresenceFilter) {
-        // Событие за кадром не было частью открытого разговора в комнате.
-        // Оно остаётся в режиссёрской хронике без автоматической раздачи героям.
-        const texts = !session.chronicleEntries && summary.trim()
-          ? [summary.trim(), result.worldConsequence.text]
-          : [result.worldConsequence.text];
-        patch.chronicleEntriesPatch = {
-          mode: "append",
-          entries: texts.map((text) => ({
-            id: newId(),
-            text,
-            presentCharacterIds: [],
-            fromMessageId: lastMessageId ?? undefined,
-            createdAt: patch.sourceSnapshotAt,
-          })),
-        };
-      } else {
-        patch.summaryPatch = `${summary.trim()}\n${result.worldConsequence.text}`.trim();
-      }
+      // Дописывается к актуальной версии при применении патча, даже если
+      // режиссёр сохранил синопсис, пока модель считала последствия.
+      patch.chronicleEntriesPatch = {
+        mode: "append",
+        entries: [{
+          id: newId(),
+          text: result.worldConsequence.text,
+          presentCharacterIds: [],
+          fromMessageId: lastMessageId ?? undefined,
+          createdAt: patch.sourceSnapshotAt,
+        }],
+      };
     } else {
       // Личный опыт — только в личный слой совершившего.
       const noteText = result.worldConsequence.text;

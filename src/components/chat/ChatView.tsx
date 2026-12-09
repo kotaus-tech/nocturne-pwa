@@ -78,7 +78,7 @@ import {
   requestSegmentedChronicle,
   type PresenceSpan,
 } from "../../services/participantMemory";
-import { joinChronicleEntries, projectSceneChronicle } from "../../services/sceneChronicle";
+import { appendExtractedSynopsis, firstUncoveredMessage, joinChronicleEntries, makeSynopsisEntry, projectSceneChronicle, sameSynopsis } from "../../services/sceneChronicle";
 import {
   buildOffscreenPatch,
   buildOffscreenRelationsDigest,
@@ -101,7 +101,7 @@ import {
   requestSuggestedReplies,
   type LlmUsageStats,
 } from "../../services/apiClient";
-import { rewindToMessage } from "../../utils/sessionActions";
+import { readSessionWithSynopsis, rewindToMessage, saveSessionSynopsis } from "../../utils/sessionActions";
 import { formatDateDivider } from "../../utils/date";
 import { Avatar } from "../common/Avatar";
 import { StatsBadge } from "./StatsBar";
@@ -1080,8 +1080,7 @@ export function ChatView({
       sourceKind: "memory_extraction",
       sourceSnapshotAt: Date.now(),
     }, [], [], [], (latest, history) => {
-      if (latest.summary !== snapshot.summary ||
-          JSON.stringify(latest.chronicleEntries) !== JSON.stringify(snapshot.chronicleEntries) ||
+      if (!sameSynopsis(latest, snapshot) ||
           JSON.stringify(sceneChronicleSpans(latest, history.slice(start, end))) !== JSON.stringify(spans)) {
         throw new Error("История изменилась во время сборки хроники. Повторите актуализацию.");
       }
@@ -1165,6 +1164,7 @@ export function ChatView({
 
       const { update, remoteMessages } = reduceScenePatch(fresh, patch, {
         participants,
+        history: messages,
         // Если за этот же логический шаг добавляется ответ героя, переход
         // за кадр привязываем к его стабильному id, а не к индексу массива.
         lastMessageId:
@@ -1288,7 +1288,8 @@ export function ChatView({
         speakers = [character];
       }
       let workingContext = contextMessages;
-      let promptSession = session.scenarioBible ? await db.sessions.get(session.id) ?? session : session;
+      let promptSession = await readSessionWithSynopsis(session.id);
+      if (!promptSession) return;
       let appended = 0;
 
       for (const speaker of speakers) {
@@ -1745,31 +1746,17 @@ export function ChatView({
     if (upkeepRunningRef.current) return;
     upkeepRunningRef.current = true;
 
-    // В апкип всегда читаем свежую ветку: к моменту завершения основного
-    // запроса React-снимок `allMessages`/`session` уже мог устареть.
-    const freshSession = await db.sessions.get(session.id);
-    const freshMessages = await db.messages
-      .where("sessionId")
-      .equals(session.id)
-      .sortBy("timestamp");
-    if (!freshSession) {
-      upkeepRunningRef.current = false;
-      return;
-    }
-
-    const freshParticipants = resolveParticipants(
-      freshSession,
-      character,
-      charactersById
-    );
-    const freshPresence = resolvePresence(freshSession, freshParticipants);
-    const freshPresent = freshPresence.present;
-    const freshAbsent = freshPresence.absent;
-    let chronicleSession = freshSession;
-    const nameForMessage = (message: Message) =>
-      resolveSpeakerName(message, character, charactersById, userProfile.name);
-
     try {
+      // К завершению хода снимки `session` и `allMessages` могли устареть.
+      const freshSession = await readSessionWithSynopsis(session.id);
+      if (!freshSession) return;
+      const freshMessages = await db.messages.where("sessionId").equals(session.id).sortBy("timestamp");
+      const freshParticipants = resolveParticipants(freshSession, character, charactersById);
+      const { present: freshPresent, absent: freshAbsent } = resolvePresence(freshSession, freshParticipants);
+      let chronicleSession = freshSession;
+      const nameForMessage = (message: Message) =>
+        resolveSpeakerName(message, character, charactersById, userProfile.name);
+
       // 1. Персональная память присутствующих (лидер — на равных, §12).
       for (const member of freshPresent) {
         const memory = getParticipantMemory(freshSession, member.id);
@@ -1835,9 +1822,7 @@ export function ChatView({
       const coveredThrough = new Set(freshSession.chronicleEntries?.map(({ toMessageId }) => toMessageId));
       const cursor = chronicleCursor.current?.sessionId === freshSession.id ? chronicleCursor.current : null;
       if (cursor?.processedId) coveredThrough.add(cursor.processedId);
-      const firstNewMessage = freshMessages.reduce((offset, { id }, index) =>
-        coveredThrough.has(id) ? index + 1 : offset, 0
-      );
+      const firstNewMessage = firstUncoveredMessage(freshMessages, coveredThrough);
       const lastAttempt = freshMessages.findIndex(({ id }) => id === cursor?.attemptedId) + 1;
       const extractDue = freshMessages.length - Math.max(firstNewMessage, lastAttempt) >= MEMORY_EXTRACT_INTERVAL;
       if (extractDue && freshMessages.length >= 4) {
@@ -1905,10 +1890,9 @@ export function ChatView({
               result,
               turnsAbsent: due.turnsAbsent,
               lastMessageId: freshMessages[freshMessages.length - 1]?.id ?? null,
-              summary: chronicleSession.summary ?? "",
             });
             await commitPatch(patch);
-            if (patch.chronicleEntriesPatch || patch.summaryPatch !== undefined) {
+            if (patch.chronicleEntriesPatch) {
               chronicleSession = await db.sessions.get(freshSession.id) ?? chronicleSession;
             }
           } catch {
@@ -2024,6 +2008,7 @@ export function ChatView({
         absentReasons: {},
         relations: [],
         summary: "",
+        chronicleEntries: undefined,
         storyLog: [],
         extractedFacts: [],
         directorNotes: "",
@@ -2210,10 +2195,12 @@ export function ChatView({
       const view = narratorView(recent);
       const directive = buildNarrateDirective(userProfile.name, request, secret);
       const sceneCast = [character, ...othersFor(character.id)];
+      const narratorSession = await db.sessions.get(session.id);
+      if (!narratorSession) return false;
       const system = buildNarratorSystemPrompt({
         userProfile,
         scene: sceneCast,
-        session,
+        session: narratorSession,
         recentMessages: view,
       });
       // Реплики персонажей подписаны именами, чтобы модель не путала, кто есть кто.
@@ -2413,7 +2400,8 @@ export function ChatView({
         (item) =>
           !isRemoteThreadMessage(item, participants, presentCharacters)
       );
-      const promptSession = session.scenarioBible ? await db.sessions.get(session.id) ?? session : session;
+      const promptSession = await readSessionWithSynopsis(session.id);
+      if (!promptSession) return;
       const sceneHistory = projectSceneHistory(
         sceneRecent, speaker.id, isGroupScene && promptSession.strictPresenceFilter === true
       );
@@ -2754,6 +2742,8 @@ export function ChatView({
     // и `allMessages` в нём ещё без только что добавленных реплик. Читаем
     // актуальное состояние из базы, иначе память отстаёт на ход, а счётчик
     // порога занижается и экстрактор запускается (и тратит токены) раньше срока.
+    const sessionAtStart = await readSessionWithSynopsis(session.id);
+    if (!sessionAtStart) return null;
     const freshAll = await db.messages
       .where("sessionId")
       .equals(session.id)
@@ -2769,10 +2759,11 @@ export function ChatView({
       };
     }
 
-    const sessionAtStart = (await db.sessions.get(session.id)) ?? session;
-    const visibleMessages = characterView(freshAll);
-    const targetMessages =
-      visibleMessages.length > 20 ? visibleMessages.slice(-20) : visibleMessages;
+    const start = firstUncoveredMessage(freshAll, sessionAtStart.chronicleEntries?.map(({ toMessageId }) => toMessageId) ?? []);
+    const targetMessages = characterView(freshAll.slice(start)).slice(-20);
+    if (!targetMessages.length) {
+      return { facts: 0, diaryEntries: 0, hasSceneEvent: false, scope: "solo", skippedReason: "После синопсиса пока нет новых реплик." };
+    }
 
     const transcript = targetMessages
       .map(
@@ -2797,20 +2788,6 @@ export function ChatView({
         othersInScene
       );
 
-      // Запрос к модели шёл долго: игрок мог за это время править дневник,
-      // факты или синопсис. Дописываем к тому, что лежит в базе сейчас, а не
-      // к снимку на начало запроса.
-      const latest = (await db.sessions.get(session.id)) ?? sessionAtStart;
-      const existingDiary = latest.diary || [];
-
-      const newDiaryEntry = {
-        id: newId(),
-        timestamp: Date.now(),
-        entryNumber: existingDiary.length + 1,
-        thought: result.diaryThought,
-        mood: result.mood,
-      };
-
       const updatedFacts = result.activeFacts.map((fact) => ({
         id: newId(),
         keys: fact.keys || [],
@@ -2819,34 +2796,26 @@ export function ChatView({
         isPinned: fact.isPinned ?? false,
       }));
 
-      const currentStoryLog: StoryLogEntry[] = latest.storyLog
-        ? [...latest.storyLog]
-        : [];
-
-      if (result.summary && result.summary.trim()) {
-        currentStoryLog.push({
-          id: newId(),
-          timestamp: Date.now(),
-          text: result.summary.trim(),
+      const saved = await db.transaction("rw", db.sessions, async () => {
+        const latest = await db.sessions.get(session.id);
+        if (!latest) return null;
+        const diary = latest.diary ?? [];
+        const synopsis = appendExtractedSynopsis(latest, sessionAtStart, result.summary ?? "", targetMessages);
+        await db.sessions.update(session.id, {
+          ...synopsis,
+          ...(synopsis ? { storyLog: [...(latest.storyLog ?? []), {
+            id: newId(), timestamp: Date.now(), text: result.summary.trim(),
+          }] } : {}),
+          diary: [...diary, {
+            id: newId(), timestamp: Date.now(), entryNumber: diary.length + 1, thought: result.diaryThought, mood: result.mood,
+          }],
+          extractedFacts: updatedFacts,
+          memoryExtractedCount: freshAll.length,
+          updatedAt: Date.now(),
         });
-      }
-
-      let combinedSummary = latest.summary || "";
-
-      if (result.summary && result.summary.trim()) {
-        combinedSummary = combinedSummary
-          ? `${combinedSummary}\n${result.summary.trim()}`
-          : result.summary.trim();
-      }
-
-      await db.sessions.update(session.id, {
-        summary: combinedSummary,
-        storyLog: currentStoryLog,
-        diary: [...existingDiary, newDiaryEntry],
-        extractedFacts: updatedFacts,
-        memoryExtractedCount: freshAll.length,
-        updatedAt: Date.now(),
+        return { hasSceneEvent: Boolean(synopsis) };
       });
+      if (!saved) return null;
 
       lastExtractedMsgCountRef.current = freshAll.length;
       memoryFailStreakRef.current = 0;
@@ -2856,7 +2825,7 @@ export function ChatView({
       // Видно, что память действительно пишется (и сколько записей ушло).
       if (canShowRelationshipToasts(session)) {
         showToast({
-          title: `Память обновлена: ${updatedFacts.length} якорей, дневник и синопсис`,
+          title: `Память обновлена: ${updatedFacts.length} якорей, дневник${saved.hasSceneEvent ? " и синопсис" : ""}`,
           type: "status",
         });
       }
@@ -2864,7 +2833,7 @@ export function ChatView({
       return {
         facts: updatedFacts.length,
         diaryEntries: 1,
-        hasSceneEvent: Boolean(result.summary && result.summary.trim()),
+        hasSceneEvent: saved.hasSceneEvent,
         scope: "solo",
       };
     } catch (cause) {
@@ -2875,16 +2844,19 @@ export function ChatView({
 
   async function handleRefreshSummary(): Promise<SummaryRefreshResult | null> {
     if (!session || !apiConfig || !character || !userProfile) return null;
+    const snapshot = await readSessionWithSynopsis(session.id);
+    if (!snapshot) return null;
+    const previousSummary = (snapshot.summary ?? "").trim();
+    const manual = snapshot.chronicleEntries?.find((entry) => entry.manual);
 
     if (isGroupScene) {
-      const snapshot = await db.sessions.get(session.id);
-      if (!snapshot) return null;
       const freshMessages = await db.messages
         .where("sessionId")
         .equals(session.id)
         .sortBy("timestamp");
-      const spans = sceneChronicleSpans(snapshot, freshMessages);
-      if (!spans.length) return null;
+      const start = manual ? firstUncoveredMessage(freshMessages, [manual.toMessageId]) : 0;
+      const spans = sceneChronicleSpans(snapshot, freshMessages.slice(start));
+      if (!spans.length) return manual ? { summary: previousSummary, changed: false } : null;
 
       const entries = await requestSegmentedChronicle(apiConfig, spans);
       if (entries === null) {
@@ -2893,20 +2865,21 @@ export function ChatView({
         );
       }
 
-      const previousSummary = (snapshot.summary ?? "").trim();
-      const summaryText = joinChronicleEntries(entries);
-      await commitChronicle(snapshot, spans, 0, freshMessages.length, entries, "replace");
+      const replacement = manual ? [manual, ...entries] : entries;
+      const summaryText = joinChronicleEntries(replacement);
+      await commitChronicle(snapshot, spans, start, freshMessages.length, replacement, "replace");
       const processedId = freshMessages[freshMessages.length - 1].id;
       chronicleCursor.current = { sessionId: snapshot.id, attemptedId: processedId, processedId };
       return { summary: summaryText, changed: summaryText !== previousSummary };
     }
 
-    const storyLogText = (session.storyLog || [])
+    const generated = snapshot.chronicleEntries?.filter((entry) => !entry.manual) ?? [];
+    if (manual && !generated.length) return { summary: previousSummary, changed: false };
+    const storyLogText = (snapshot.storyLog || [])
       .map((event, index) => `Эпизод ${index + 1}: ${event.text}`)
       .join("\n");
 
-    const sourceText =
-      session.summary?.trim() || storyLogText.trim() || "Начало истории.";
+    const sourceText = manual ? joinChronicleEntries(generated) : previousSummary || storyLogText.trim() || "Начало истории.";
 
     try {
       const freshSummary = await directCompressStoryToSummary(
@@ -2923,12 +2896,22 @@ export function ChatView({
         );
       }
 
-      const summaryText = freshSummary.trim();
-      const previousSummary = (session.summary ?? "").trim();
-
-      await db.sessions.update(session.id, {
-        summary: summaryText,
-        updatedAt: Date.now(),
+      const summaryText = await db.transaction("rw", db.sessions, db.messages, async () => {
+        const latest = await db.sessions.get(session.id);
+        if (!latest || !sameSynopsis(latest, snapshot)) {
+          throw new Error("Синопсис изменился во время актуализации. Повторите её при необходимости.");
+        }
+        let chronicleEntries = latest.chronicleEntries;
+        if (generated.length) {
+          const history = await db.messages.where("sessionId").equals(latest.id).sortBy("timestamp");
+          const entry = makeSynopsisEntry({ ...latest, chronicleEntries: generated }, freshSummary, history);
+          entry.fromMessageId = generated[0].fromMessageId;
+          entry.toMessageId = generated.at(-1)?.toMessageId;
+          chronicleEntries = manual ? [manual, entry] : [entry];
+        }
+        const summary = chronicleEntries?.length ? joinChronicleEntries(chronicleEntries) : freshSummary.trim();
+        await db.sessions.update(latest.id, { summary, chronicleEntries, updatedAt: Date.now() });
+        return summary;
       });
 
       return { summary: summaryText, changed: summaryText !== previousSummary };
@@ -3468,7 +3451,7 @@ export function ChatView({
           db.sessions.update(session.id, { directorNotes: notes })
         }
         onUpdateSummary={(summary) =>
-          db.sessions.update(session.id, { summary })
+          saveSessionSynopsis(session.id, summary)
         }
         onUpdateDim={(dim) =>
           db.sessions.update(session.id, { wallpaperDim: dim })

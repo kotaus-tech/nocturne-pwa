@@ -22,7 +22,7 @@ import {
 } from "./groupScene";
 import { newId } from "../utils/id";
 import { MIN_WORLD_CLUE_COOLDOWN } from "./scenarioProjector";
-import { joinChronicleEntries } from "./sceneChronicle";
+import { hasUnsyncedSynopsis, joinChronicleEntries, makeSynopsisEntry } from "./sceneChronicle";
 
 /**
  * Единая шина изменений состояния групповой ветки (ТЗ §2.6, §10).
@@ -39,6 +39,8 @@ export interface ScenePatchContext {
   participants: Character[];
   /** Последнее сообщение истории на момент применения (для указателей отсутствия). */
   lastMessageId?: string | null;
+  /** Нужна, когда первое дополнение сегментированной хроники переносит старый синопсис. */
+  history?: readonly Message[];
 }
 
 export interface ScenePatchResult {
@@ -58,6 +60,7 @@ export function isCharacterAbsent(
 }
 
 interface Draft {
+  characterId: string;
   activeCharacterIds: string[] | undefined;
   absentReasons: Record<string, string>;
   characterIds: string[];
@@ -77,6 +80,7 @@ interface Draft {
 
 function makeDraft(session: ChatSession): Draft {
   return {
+    characterId: session.characterId,
     activeCharacterIds: session.activeCharacterIds
       ? [...session.activeCharacterIds]
       : undefined,
@@ -446,14 +450,17 @@ function applyPatchToDraft(
     }
   }
 
-  if (patch.summaryPatch !== undefined) {
-    draft.summary = patch.summaryPatch;
-  }
   if (patch.chronicleEntriesPatch && !offscreenPatchIsStale(draft, patch)) {
     const { mode, entries } = patch.chronicleEntriesPatch;
-    const merged = new Map(
-      (mode === "append" ? draft.chronicleEntries ?? [] : []).map((entry) => [entry.id, entry])
-    );
+    let existing = mode === "append" ? draft.chronicleEntries ?? [] : [];
+    const unsynced = mode === "append" && hasUnsyncedSynopsis(draft);
+    if (unsynced || (mode === "append" && existing.length === 0 && draft.summary.trim())) {
+      const legacy = makeSynopsisEntry(draft, draft.summary, context.history ?? []);
+      if (unsynced) legacy.manual = true;
+      if (!context.history) legacy.presentCharacterIds = [];
+      existing = [legacy];
+    }
+    const merged = new Map(existing.map((entry) => [entry.id, entry]));
     for (const entry of entries) {
       if (!merged.has(entry.id)) merged.set(entry.id, entry);
     }
@@ -547,8 +554,9 @@ export function reduceScenePatches(
       relations: draft.relations,
       currentStats: draft.currentStats,
       participantStats: draft.participantStats,
-      summary: draft.summary,
-      ...(draft.chronicleEntries !== session.chronicleEntries ? { chronicleEntries: draft.chronicleEntries } : {}),
+      ...(draft.chronicleEntries !== session.chronicleEntries
+        ? { chronicleEntries: draft.chronicleEntries, summary: draft.summary }
+        : {}),
       participantMemory: draft.participantMemory,
       liveScene: draft.settings.liveScene,
       offscreenLifeEnabled: draft.settings.offscreenLifeEnabled,

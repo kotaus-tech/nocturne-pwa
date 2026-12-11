@@ -2,6 +2,7 @@ import { Avatar } from "../common/Avatar";
 import { Modal } from "../common/Modal";
 import { Switch } from "../common/Switch";
 import { cn } from "../../utils/cn";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import type { Character } from "../../types";
 
 /** Открывает подробности присутствия, причины ухода и дистанционные контакты. */
@@ -32,7 +33,7 @@ export function SceneAvatarStack({
           key={character.id}
           className={cn("rounded-full ring-2 ring-panel", index > 0 && "-ml-3")}
         >
-          <Avatar src={character.avatarUrl} name={character.name} size={34} />
+          <Avatar src={character.avatarUrl} name={getCharacterDisplayName(character)} size={34} />
         </span>
       ))}
       {present.length > shown.length && (
@@ -78,12 +79,13 @@ export function ScenePresenceBar({
       className="mx-auto flex max-w-5xl gap-1.5 overflow-x-auto px-2 pb-2 sm:px-4">
       {cast.map((character) => {
         const isPresent = presentIds.has(character.id);
+        const name = getCharacterDisplayName(character);
         return (
           <button
             key={character.id}
             type="button"
             aria-pressed={isPresent}
-            aria-label={`${character.name} в сцене`}
+            aria-label={`${name} в сцене`}
             disabled={disabled || (isPresent && present.length <= 1)}
             onClick={() => onToggle(character, !isPresent)}
             className={cn(
@@ -93,8 +95,8 @@ export function ScenePresenceBar({
                 : "border-white/[0.08] bg-surface-2 hover:bg-surface-3"
             )}
           >
-            <Avatar src={character.avatarUrl} name={character.name} size={20} className={cn("shrink-0", !isPresent && "opacity-55")} />
-            <span className="truncate font-medium text-content">{character.name}</span>
+            <Avatar src={character.avatarUrl} name={name} size={20} className={cn("shrink-0", !isPresent && "opacity-55")} />
+            <span className="truncate font-medium text-content">{name}</span>
             <span aria-hidden="true" className={cn("shrink-0", isPresent ? "text-delta-up" : "text-content-muted")}>
               {isPresent ? "В сцене" : "Отошёл"}
             </span>
@@ -126,6 +128,7 @@ export function ScenePresenceSheet({
     <Modal open={open} onClose={onClose} variant="sheet" size="sm" title="Кто в сцене">
       <div className="glass-card overflow-hidden">
         {cast.map((character) => {
+          const name = getCharacterDisplayName(character);
           const isPresent = presentIds.has(character.id);
           const hasRemoteContact = remoteIdSet.has(character.id);
           const reason = absentReasons[character.id];
@@ -140,10 +143,10 @@ export function ScenePresenceSheet({
           return (
             <div key={character.id} className="glass-row flex items-center gap-3 px-3.5 py-2.5">
               <span className={cn("shrink-0", !isPresent && "opacity-50")}>
-                <Avatar src={character.avatarUrl} name={character.name} size={36} />
+                <Avatar src={character.avatarUrl} name={name} size={36} />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-content">{character.name}</p>
+                <p className="truncate text-sm font-semibold text-content">{name}</p>
                 <p
                   className={cn(
                     "truncate text-xs",
@@ -160,7 +163,7 @@ export function ScenePresenceSheet({
               <Switch
                 checked={isPresent}
                 onChange={(next) => onToggle(character, next)}
-                label={`${character.name} в кадре`}
+                label={`${name} в кадре`}
                 // Последнего в сцене не убрать: сцена не может остаться пустой.
                 disabled={disabled || (isPresent && present.length <= 1)}
               />

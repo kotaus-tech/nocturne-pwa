@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { db, getApiConfig, getPersonaState, resolvePersonaForChat } from "../../db";
 import { newId } from "../../utils/id";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import type {
   ApiConfig,
   ChatSession,
@@ -290,7 +291,7 @@ function ErrorBubble({
     >
       <div className="max-w-[88%] rounded-[18px] rounded-bl-md border border-danger/35 bg-[#1a1218]/90 px-3.5 py-3 backdrop-blur-md sm:max-w-[78%]">
         <div className="mb-1 flex items-baseline gap-2 text-[13px]">
-          <span className="font-semibold text-content">{character.name}</span>
+          <span className="font-semibold text-content">{getCharacterDisplayName(character)}</span>
           <span className="text-xs font-semibold text-danger">сбой генерации</span>
         </div>
 
@@ -1591,16 +1592,16 @@ export function ChatView({
           showToast({
             title:
               returnedForToast.length === 1
-                ? `${returnedForToast[0].name} снова в сцене`
-                : `В сцену вернулись: ${returnedForToast.map((item) => item.name).join(", ")}`,
+                ? `${getCharacterDisplayName(returnedForToast[0])} снова в сцене`
+                : `В сцену вернулись: ${returnedForToast.map(getCharacterDisplayName).join(", ")}`,
             type: "status",
           });
         } else if (toastsEnabled && leavingForToast.length > 0) {
           showToast({
             title:
               leavingForToast.length === 1
-                ? `${leavingForToast[0].character.name} выходит из сцены`
-                : `За кадром: ${leavingForToast.map((item) => item.character.name).join(", ")}`,
+                ? `${getCharacterDisplayName(leavingForToast[0].character)} выходит из сцены`
+                : `За кадром: ${leavingForToast.map(({ character }) => getCharacterDisplayName(character)).join(", ")}`,
             type: "status",
           });
         } else if (toastsEnabled && relationChangesForToast.length > 0) {
@@ -1615,7 +1616,7 @@ export function ChatView({
             title:
               speaker.id === character.id
                 ? parsed.feelingHint.trim()
-                : `${speaker.name}: ${parsed.feelingHint.trim()}`,
+                : `${getCharacterDisplayName(speaker)}: ${parsed.feelingHint.trim()}`,
             type: "feeling",
           });
         } else if (parsed.stats && speaker.id === character.id) {
@@ -2622,7 +2623,7 @@ export function ChatView({
           title:
             speaker.id === character!.id
               ? parsed.feelingHint.trim()
-              : `${speaker.name}: ${parsed.feelingHint.trim()}`,
+              : `${getCharacterDisplayName(speaker)}: ${parsed.feelingHint.trim()}`,
           type: "feeling",
         });
       }
@@ -3129,14 +3130,14 @@ export function ChatView({
             {!isGroupScene && (
               <Avatar
                 src={character.avatarUrl}
-                name={character.name}
+                name={getCharacterDisplayName(character)}
                 size={38}
                 className="shrink-0"
               />
             )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-[15px] font-semibold leading-tight text-content transition-colors group-hover:text-accent-soft-text">
-                {character.name}
+                {getCharacterDisplayName(character)}
               </p>
               <p
                 className={cn(
@@ -3146,9 +3147,9 @@ export function ChatView({
               >
                 {isGroupScene
                   ? remotePendingCharacters.length > 0
-                    ? `новое сообщение: ${remotePendingCharacters.map((item) => item.name).join(", ")}`
+                    ? `новое сообщение: ${remotePendingCharacters.map(getCharacterDisplayName).join(", ")}`
                     : `в кадре: ${
-                        presentCharacters.map((item) => item.name).join(", ") || "никого"
+                        presentCharacters.map(getCharacterDisplayName).join(", ") || "никого"
                       }${absentCharacters.length > 0 ? ` · за кадром ${absentCharacters.length}` : ""}`
                   : characterTagline}
               </p>
@@ -3199,7 +3200,7 @@ export function ChatView({
             messages={allMessages}
             character={character}
             userProfile={userProfile}
-            resolveSpeakerName={speakerName}
+            resolveSpeakerName={(message) => getCharacterDisplayName(speakerFor(message))}
             revealingFateId={revealingFateId}
           />
         ) : (
@@ -3219,7 +3220,7 @@ export function ChatView({
                 />
               ) : (
                 <TypingBubble
-                  name={typingCharacter.name}
+                  name={getCharacterDisplayName(typingCharacter)}
                   avatarUrl={typingCharacter.avatarUrl}
                   streamedText={liveStreamedText}
                   withAvatar
@@ -3379,7 +3380,7 @@ export function ChatView({
             onContinue={handleContinue}
             onStop={handleStop}
             sending={sending}
-            characterName={character.name}
+            characterName={getCharacterDisplayName(character)}
             groupScene={isGroupScene}
             novelMode={novelMode}
             onToggleNovelMode={() => void handleToggleNovelMode()}
@@ -3389,12 +3390,14 @@ export function ChatView({
                     ...presentCharacters.map((item) => ({
                       id: item.id,
                       name: item.name,
+                      displayName: item.displayName,
                       avatarUrl: item.avatarUrl,
                       remote: false,
                     })),
                     ...remotePendingCharacters.map((item) => ({
                       id: item.id,
                       name: item.name,
+                      displayName: item.displayName,
                       avatarUrl: item.avatarUrl,
                       remote: true,
                     })),
@@ -3431,7 +3434,7 @@ export function ChatView({
           isGroupScene
             ? participants.map((item) => ({
                 id: item.id,
-                name: item.name,
+                name: getCharacterDisplayName(item),
                 avatarUrl: item.avatarUrl,
                 stats: statsFor(item.id),
                 delta: lastStatsDeltas[item.id],
@@ -3553,7 +3556,7 @@ export function ChatView({
 
       <PromptDialog
         open={presencePrompt !== null}
-        title={`Убрать ${presencePrompt?.name ?? "персонажа"} из сцены?`}
+        title={`Убрать ${presencePrompt ? getCharacterDisplayName(presencePrompt) : "персонажа"} из сцены?`}
         description="Персонаж уходит за кадр: он не сможет отвечать, и модель не будет говорить за него. Причину можно указать — она попадёт в контекст сцены."
         label="Где он сейчас"
         placeholder="ушёл в гараж, спит, уехал…"
@@ -3578,7 +3581,7 @@ export function ChatView({
         onClose={() => setThoughtMessage(null)}
         thought={session.mysteryMode ? "" : thoughtMessage?.innerThought ?? ""}
         // В группе мысль принадлежит автору реплики, а не лидеру ветки.
-        characterName={thoughtMessage ? speakerFor(thoughtMessage).name : character.name}
+        characterName={getCharacterDisplayName(thoughtMessage ? speakerFor(thoughtMessage) : character)}
         avatarUrl={thoughtMessage ? speakerFor(thoughtMessage).avatarUrl : character.avatarUrl}
         timestamp={thoughtMessage?.timestamp}
       />

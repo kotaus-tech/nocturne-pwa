@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { db } from "../src/db";
+import { buildPromptParts } from "../src/services/promptBuilder";
 import { DEFAULT_STATS, type Character, type ScenarioTemplate } from "../src/types";
 import {
   copyScenarioCharacter,
@@ -9,6 +10,7 @@ import {
   saveAndStartScenario,
   startScenario,
   updateScenarioAvatar,
+  updateScenarioDisplayName,
 } from "../src/utils/scenarioActions";
 
 const character: Omit<Character, "id" | "createdAt"> = {
@@ -100,5 +102,62 @@ describe("прохождения сценария", () => {
     const session = await saveAndStartScenario(source, false);
     expect(session).toMatchObject({ isGroup: false, characterIds: [], strictPresenceFilter: true });
     expect(await db.messages.where("sessionId").equals(session.id).first()).toMatchObject({ swipes: [source.opening] });
+  });
+});
+
+describe("Отображаемое имя персонажа сценария", () => {
+  it("обновляет старое и новое прохождение и сохраняет контекст модели побайтово", async () => {
+    const source = template();
+    const fullName = "Рина Александровна Северова";
+    source.cast[0].character = { ...character, name: fullName };
+    const original = await saveAndStartScenario(source, true);
+    await db.characters.update(original.characterId, { scenarioMemberKey: undefined });
+    const sameNameElsewhere = await saveAndStartScenario({ ...source, id: "another" }, true);
+    const copy = await copyScenarioCharacter(source.id, "rin");
+
+    const leader = (await db.characters.get(original.characterId))!;
+    const second = (await db.characters.get(original.characterIds![0]))!;
+    const opening = await db.messages.where("sessionId").equals(original.id).toArray();
+    const player = { name: "Игрок", avatarUrl: "", personaDescription: "" };
+    const originalPrompt = buildPromptParts(leader, original, player, opening, false, { others: [second] });
+
+    await updateScenarioDisplayName(source.id, "rin", "  Рина  ");
+    const renamedLeader = (await db.characters.get(original.characterId))!;
+    expect(renamedLeader).toMatchObject({ name: fullName, displayName: "Рина", scenarioMemberKey: "rin" });
+    expect((await db.scenarios.get(source.id))?.cast[0].character).toMatchObject({ name: fullName, displayName: "Рина" });
+    expect(await db.characters.get(second.id)).toEqual(second);
+    expect((await db.characters.get(sameNameElsewhere.characterId))?.displayName).toBeUndefined();
+    expect(await db.characters.get(copy.id)).toStrictEqual(copy);
+    expect(await db.sessions.get(original.id)).toStrictEqual(original);
+    expect(await db.messages.where("sessionId").equals(original.id).toArray()).toEqual(opening);
+    const renamedPrompt = buildPromptParts(renamedLeader, original, player, opening, false, { others: [second] });
+    expect(renamedPrompt).toStrictEqual(originalPrompt);
+
+    const next = await startScenario(source.id);
+    expect(await db.characters.get(next.characterId)).toMatchObject({ name: fullName, displayName: "Рина", scenarioMemberKey: "rin" });
+    expect(await db.messages.where("sessionId").equals(next.id).first()).toMatchObject({ characterName: fullName });
+    expect(await copyScenarioCharacter(source.id, "rin")).toMatchObject({ name: fullName, displayName: undefined });
+
+    await updateScenarioDisplayName(source.id, "rin", " ");
+    expect((await db.scenarios.get(source.id))?.cast[0].character.displayName).toBeUndefined();
+    expect((await db.characters.get(original.characterId))?.displayName).toBeUndefined();
+    expect((await db.characters.get(next.characterId))?.displayName).toBeUndefined();
+  });
+
+  it("различает совпадающие имена по ключу, а в старом прохождении — по профилю", async () => {
+    const source = template();
+    source.cast[1].character = { ...character, systemPrompt: "Другой персонаж." };
+    const original = await saveAndStartScenario(source, false);
+    const secondId = original.characterIds![0];
+    await db.characters.update(original.characterId, { scenarioMemberKey: undefined });
+    await db.characters.update(secondId, { scenarioMemberKey: undefined });
+    const next = await startScenario(source.id);
+
+    await updateScenarioDisplayName(source.id, "mira", "Мира");
+
+    expect((await db.characters.get(original.characterId))?.displayName).toBeUndefined();
+    expect((await db.characters.get(next.characterId))?.displayName).toBeUndefined();
+    expect(await db.characters.get(secondId)).toMatchObject({ displayName: "Мира", scenarioMemberKey: "mira" });
+    expect(await db.characters.get(next.characterIds![0])).toMatchObject({ displayName: "Мира", scenarioMemberKey: "mira" });
   });
 });

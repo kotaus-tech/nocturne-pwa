@@ -26,6 +26,7 @@ import {
   type TextDnaTask,
 } from "../../services/textDna";
 import { cn } from "../../utils/cn";
+import { normalizeCharacterDisplayName } from "../../utils/characterName";
 import { AVATAR_OPTIONS, prepareImageFile } from "../../utils/image";
 import { saveAndStartScenario } from "../../utils/scenarioActions";
 import { ScenarioCast, ScenarioCoverage } from "../scenarios/ScenarioCardModal";
@@ -562,6 +563,18 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
     }
   };
 
+  const handleScenarioDisplayName = (index: number, value: string) => {
+    const displayName = normalizeCharacterDisplayName(value);
+    setScenarioResult((previous) => previous && ({
+      ...previous,
+      scenario: {
+        ...previous.scenario,
+        cast: previous.scenario.cast.map((member, memberIndex) => memberIndex === index
+          ? { ...member, character: { ...member.character, displayName } } : member),
+      },
+    }));
+  };
+
   const goToInput = () => {
     if (operationRef.current) return;
     setResult(null);
@@ -762,6 +775,7 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
           )}
           <ScenarioCoverage counts={scenarioPreview.counts} />
           <ScenarioCast cast={scenarioPreview.cast} disabled={applying || avatarBusy}
+            onDisplayNameChange={handleScenarioDisplayName}
             onAvatarFile={(index, file) => void handleScenarioAvatar(index, file)} />
           {!mysteryMode && scenarioResult.coverage.warnings.length > 0 && (
             <ul className="list-disc space-y-1 pl-5 text-xs text-warning">

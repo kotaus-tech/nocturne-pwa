@@ -3,6 +3,7 @@ import { emptyParticipantMemory } from "../services/groupScene";
 import { mysteryModePatch } from "../services/mysteryMode";
 import { validateScenarioReferences } from "../services/storyImportV2";
 import type { Character, ChatSession, Message, ScenarioTemplate } from "../types";
+import { normalizeCharacterDisplayName } from "./characterName";
 import { newId } from "./id";
 import { remapSessionGraph } from "./sessionGraph";
 
@@ -27,6 +28,7 @@ async function writePlaythrough(template: ScenarioTemplate): Promise<ChatSession
     createdAt: now,
     isScenarioScoped: true,
     scenarioId: scenario.id,
+    scenarioMemberKey: key,
     isFavorite: false,
     isPinned: false,
   }));
@@ -126,9 +128,36 @@ export function copyScenarioCharacter(scenarioId: string, key: string): Promise<
     const character: Character = {
       ...member.character, id: newId(), createdAt: Date.now(),
       isScenarioScoped: false, scenarioId: undefined, isFavorite: false, isPinned: false,
+      displayName: undefined, scenarioMemberKey: undefined,
     };
     await db.characters.add(character);
     return character;
+  });
+}
+
+export function updateScenarioDisplayName(scenarioId: string, key: string, name: string): Promise<void> {
+  const displayName = normalizeCharacterDisplayName(name);
+  return db.transaction("rw", [db.scenarios, db.characters], async () => {
+    const scenario = requireScenario(await db.scenarios.get(scenarioId));
+    const member = scenario.cast.find((item) => item.key === key);
+    if (!member) throw new Error("Участник сцены недоступен.");
+
+    await db.scenarios.update(scenarioId, {
+      cast: scenario.cast.map((item) => item.key === key
+        ? { ...item, character: { ...item.character, displayName } }
+        : item),
+      updatedAt: Date.now(),
+    });
+
+    // У старых прохождений ключ участника ещё не сохранён.
+    const sameName = scenario.cast.filter((item) => item.character.name === member.character.name);
+    const uniqueProfile = sameName.filter((item) => item.character.systemPrompt === member.character.systemPrompt).length === 1;
+    await db.characters.filter((character) => {
+      if (!character.isScenarioScoped || character.scenarioId !== scenarioId) return false;
+      if (character.scenarioMemberKey) return character.scenarioMemberKey === key;
+      return character.name === member.character.name &&
+        (sameName.length === 1 || (uniqueProfile && character.systemPrompt === member.character.systemPrompt));
+    }).modify({ displayName, scenarioMemberKey: key });
   });
 }
 

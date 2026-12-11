@@ -262,8 +262,16 @@ describe("резервная копия", () => {
   });
 
   it("переносит сценарии, все новые поля снимка сессии и явные false", async () => {
+    const namedScenario: ScenarioTemplate = {
+      ...scenario,
+      cast: scenario.cast.map((member) => ({
+        ...member,
+        character: { ...member.character, displayName: "Ая" },
+      })),
+    };
     const scopedCharacter: Character = {
       ...character, publicSummary: "Дежурная", scenarioId: scenario.id, isScenarioScoped: true,
+      displayName: "Ая", scenarioMemberKey: scenario.cast[0].key,
     };
     const runtime: ChatSession = {
       ...session,
@@ -285,18 +293,18 @@ describe("резервная копия", () => {
     };
     await db.characters.add(scopedCharacter);
     await db.sessions.add(runtime);
-    await db.scenarios.add(scenario);
+    await db.scenarios.add(namedScenario);
 
     const bundle = await exportBackup();
     expect(bundle.version).toBe(2);
-    expect(bundle.scenarios).toEqual([scenario]);
+    expect(bundle.scenarios).toEqual([namedScenario]);
     await db.scenarios.clear();
     await db.sessions.clear();
     await db.characters.clear();
     await importBackup(JSON.parse(JSON.stringify(bundle)));
 
     const restored = await db.scenarios.get(scenario.id);
-    expect(restored).toMatchObject(scenario);
+    expect(restored).toMatchObject(namedScenario);
     expect(restored?.cast[0].character).not.toHaveProperty("id");
     expect(restored?.cast[0].character).not.toHaveProperty("createdAt");
     expect(await db.sessions.get(session.id)).toMatchObject(runtime);

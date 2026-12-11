@@ -165,9 +165,17 @@ describe("глубокий импорт сценария", () => {
     expect(scenario.bible.world.visiblePremise).toBe("");
     expect(scenario.cast[0].character.publicSummary).not.toContain(SECRET);
     expect(coverage.warnings).toHaveLength(4);
-    const unsafe = { ...scenario, safeSummary: WORLD_TRUTH, title: SECRET };
+    const unsafe = {
+      ...scenario,
+      safeSummary: WORLD_TRUTH,
+      title: SECRET,
+      cast: scenario.cast.map((member, index) => ({
+        ...member,
+        character: { ...member.character, displayName: index === 0 ? SECRET : "Асенька" },
+      })),
+    };
     const preview = buildBlindScenarioPreview(unsafe);
-    expect(preview.cast.map(({ name }) => name)).toEqual(["Лида", "Ася"]);
+    expect(preview.cast.map(({ name }) => name)).toEqual(["Лида", "Асенька"]);
     const serialized = JSON.stringify(preview);
     for (const hidden of [SECRET, WORLD_TRUTH, "holderIds", "revealCondition", "rawSource", "opening", "personality", "предупреждение"]) {
       expect(serialized).not.toContain(hidden);

@@ -36,6 +36,7 @@ import {
 } from "../../services/memoryEngine";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { cn } from "../../utils/cn";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import { MysteryPlaceholder } from "../common/MysteryPlaceholder";
 
 /**
@@ -208,7 +209,7 @@ export function CharacterProfileModal({
         setMemoryFeedback({
           kind: "success",
           text:
-            `Личная память обновлена (${character.name}): ` +
+            `Личная память обновлена (${getCharacterDisplayName(character)}): ` +
             `${result.facts} ${plural(result.facts, "заметка", "заметки", "заметок")}. ` +
             "Общая хроника обновляется кнопкой в панели режиссёра.",
         });
@@ -361,11 +362,11 @@ export function CharacterProfileModal({
         onClose={onClose}
         variant="sheet"
         size="lg"
-        title={character.name}
+        title={getCharacterDisplayName(character)}
       >
         <div className="space-y-4">
           <header className="flex items-center gap-3.5">
-            <Avatar src={character.avatarUrl} name={character.name} size={60} ring />
+            <Avatar src={character.avatarUrl} name={getCharacterDisplayName(character)} size={60} ring />
             <div className="min-w-0 flex-1">
               {character.tagline && (
                 <p className="line-clamp-2 text-sm leading-snug text-zinc-300">{character.tagline}</p>
@@ -721,7 +722,7 @@ export function CharacterProfileModal({
                   <section className="mb-5 rounded-2xl border border-accent/20 bg-accent/[0.04] p-4 sm:p-5">
                     <h5 className="mb-3 inline-flex items-center gap-2 text-sm font-semibold text-accent">
                       <Brain size={16} aria-hidden="true" />
-                      Личные заметки · {character.name}
+                Личные заметки · {getCharacterDisplayName(character)}
                     </h5>
 
                     <ul className="space-y-2.5">
@@ -865,7 +866,7 @@ export function CharacterProfileModal({
                   <section className="mb-5 rounded-2xl border border-accent/20 bg-accent/[0.04] p-4 sm:p-5">
                     <h5 className="mb-3 inline-flex items-center gap-2 text-sm font-semibold text-accent">
                       <Brain size={16} aria-hidden="true" />
-                      Личная память · {character.name}
+                Личная память · {getCharacterDisplayName(character)}
                     </h5>
 
                     <ul className="space-y-2.5">

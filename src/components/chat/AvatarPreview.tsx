@@ -1,10 +1,11 @@
 import { useState } from "react";
 import type { Character } from "../../types";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import { Modal } from "../common/Modal";
 
-type Portrait = Pick<Character, "name" | "avatarUrl">;
+type Portrait = Pick<Character, "name" | "displayName" | "avatarUrl">;
 
-function PortraitImage({ name, avatarUrl }: Portrait) {
+function PortraitImage({ character }: { character: Portrait }) {
   const [failed, setFailed] = useState(false);
 
   return failed ? (
@@ -13,8 +14,8 @@ function PortraitImage({ name, avatarUrl }: Portrait) {
     </p>
   ) : (
     <img
-      src={avatarUrl}
-      alt={`Аватар: ${name}`}
+      src={character.avatarUrl}
+      alt={`Аватар: ${getCharacterDisplayName(character)}`}
       draggable={false}
       onError={() => setFailed(true)}
       className="block h-auto max-h-[70dvh] w-full rounded-2xl object-contain"
@@ -27,8 +28,8 @@ export function AvatarPreview({ character, onClose }: {
   onClose: () => void;
 }) {
   return (
-    <Modal open={character !== null} onClose={onClose} title={character?.name}>
-      {character && <PortraitImage key={character.avatarUrl} {...character} />}
+    <Modal open={character !== null} onClose={onClose} title={character ? getCharacterDisplayName(character) : undefined}>
+      {character && <PortraitImage key={character.avatarUrl} character={character} />}
     </Modal>
   );
 }

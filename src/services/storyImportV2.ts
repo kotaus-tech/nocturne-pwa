@@ -541,10 +541,15 @@ export function buildBlindScenarioPreview(scenario: ScenarioTemplate) {
     genre: scenario.genre && !leaks(scenario.genre) ? scenario.genre : undefined,
     tags: scenario.tags?.filter((tag) => !leaks(tag)) ?? [],
     safeSummary: leaks(scenario.safeSummary) ? "" : scenario.safeSummary,
-    cast: scenario.cast.map(({ character }, index) => ({
-      name: leaks(character.name) ? `Участник ${index + 1}` : character.name,
-      avatarUrl: character.avatarUrl,
-    })),
+    cast: scenario.cast.map(({ character }, index) => {
+      const displayName = character.displayName && !leaks(character.displayName) ? character.displayName : undefined;
+      const name = displayName ?? character.name;
+      return {
+        name: leaks(name) ? `Участник ${index + 1}` : name,
+        ...(displayName ? { displayName } : {}),
+        avatarUrl: character.avatarUrl,
+      };
+    }),
     counts,
   };
 }

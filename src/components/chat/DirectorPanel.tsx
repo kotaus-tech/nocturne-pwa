@@ -78,6 +78,7 @@ import {
   moveItem,
 } from "../../services/groupScene";
 import { newId } from "../../utils/id";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import { WALLPAPER_PRESETS } from "../../utils/wallpaperPresets";
 import { prepareImageFile, WALLPAPER_OPTIONS } from "../../utils/image";
 import { PromptDialog } from "../common/PromptDialog";
@@ -425,6 +426,7 @@ function ParticipantRow({
   onTogglePresence?: (isPresent: boolean) => void;
 }) {
   const dragControls = useDragControls();
+  const name = getCharacterDisplayName(item);
 
   const rowButtonClass =
     "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted transition-colors hover:bg-white/[0.06] hover:text-content disabled:opacity-30 disabled:hover:bg-transparent";
@@ -439,7 +441,7 @@ function ParticipantRow({
       <span
         role="button"
         tabIndex={-1}
-        aria-label={`Перетащить ${item.name}`}
+        aria-label={`Перетащить ${name}`}
         title="Зажмите и перетащите, чтобы изменить порядок"
         onPointerDown={(event) => dragControls.start(event)}
         className="flex h-8 w-5 shrink-0 cursor-grab touch-none items-center justify-center text-content-muted hover:text-content active:cursor-grabbing"
@@ -451,12 +453,12 @@ function ParticipantRow({
         {index + 2}
       </span>
 
-      <Avatar src={item.avatarUrl} name={item.name} size={30} />
+      <Avatar src={item.avatarUrl} name={name} size={30} />
 
       {/* Имя и статус в две строки: на телефоне в одной строке с кнопками
           имя обрезалось до трёх-четырёх букв. */}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-zinc-200">{item.name}</p>
+        <p className="truncate text-sm font-medium text-zinc-200">{name}</p>
         {onTogglePresence && (
           <button
             type="button"
@@ -465,8 +467,8 @@ function ParticipantRow({
             aria-pressed={isPresent}
             aria-label={
               isPresent
-                ? `Убрать ${item.name} из сцены`
-                : `Ввести ${item.name} в сцену`
+                ? `Убрать ${name} из сцены`
+                : `Ввести ${name} в сцену`
             }
             title={isPresent ? "В сцене — убрать за кадр" : "За кадром — ввести в сцену"}
             className={cn(
@@ -494,7 +496,7 @@ function ParticipantRow({
           type="button"
           onClick={() => onMove(-1)}
           disabled={index === 0}
-          aria-label={`Поднять ${item.name} выше`}
+          aria-label={`Поднять ${name} выше`}
           title="Выше"
           className={rowButtonClass}
         >
@@ -505,7 +507,7 @@ function ParticipantRow({
           type="button"
           onClick={() => onMove(1)}
           disabled={index === total - 1}
-          aria-label={`Опустить ${item.name} ниже`}
+          aria-label={`Опустить ${name} ниже`}
           title="Ниже"
           className={rowButtonClass}
         >
@@ -517,8 +519,8 @@ function ParticipantRow({
             type="button"
             onClick={onRequestTurn}
             disabled={disabled}
-            aria-label={`Дать ход: ${item.name}`}
-            title={`Дать ход: ${item.name}`}
+            aria-label={`Дать ход: ${name}`}
+            title={`Дать ход: ${name}`}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-accent transition-colors hover:bg-accent/15 disabled:opacity-30 disabled:hover:bg-transparent"
           >
             <Play size={13} fill="currentColor" />
@@ -528,7 +530,7 @@ function ParticipantRow({
         <button
           type="button"
           onClick={onRemove}
-          aria-label={`Убрать ${item.name} из сцены`}
+          aria-label={`Убрать ${name} из сцены`}
           title="Убрать из сцены"
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-content-muted transition-colors hover:bg-white/[0.06] hover:text-danger"
         >
@@ -713,9 +715,10 @@ export function DirectorPanel({
   };
 
   const relations = session.relations ?? [];
+  const mainName = character && getCharacterDisplayName(character);
   const castOptions = [
-    { id: session.characterId, name: character?.name || "Основной" },
-    ...participantCharacters.map((item) => ({ id: item.id, name: item.name })),
+    { id: session.characterId, name: mainName || "Основной" },
+    ...participantCharacters.map((item) => ({ id: item.id, name: getCharacterDisplayName(item) })),
   ];
 
   const updateRelations = async (
@@ -1457,7 +1460,7 @@ export function DirectorPanel({
                   <span>Групповая сцена</span>
                 </h3>
                 <p className="mb-2.5 text-xs leading-relaxed text-content-secondary">
-                  Персонажи рядом с {character?.name || "основным"}. Каждый отвечает
+                  Персонажи рядом с {mainName || "основным"}. Каждый отвечает
                   своим ходом по порядку списка (отдельный запрос на участника) и
                   видит уже сказанное остальными.
                 </p>
@@ -1469,11 +1472,11 @@ export function DirectorPanel({
                     </span>
                     <Avatar
                       src={character?.avatarUrl}
-                      name={character?.name || "Персонаж"}
+                      name={mainName || "Персонаж"}
                       size={30}
                     />
                     <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">
-                      {character?.name || "Основной персонаж"}
+                      {mainName || "Основной персонаж"}
                     </span>
                     <span className="shrink-0 pr-1 text-[10px] uppercase tracking-wider text-content-muted">
                       основной
@@ -1483,8 +1486,8 @@ export function DirectorPanel({
                         type="button"
                         onClick={() => onRequestTurn(session.characterId)}
                         disabled={sending}
-                        aria-label={`Дать ход: ${character?.name || "основной персонаж"}`}
-                        title={`Дать ход: ${character?.name || "основной персонаж"}`}
+                        aria-label={`Дать ход: ${mainName || "основной персонаж"}`}
+                        title={`Дать ход: ${mainName || "основной персонаж"}`}
                         className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-accent transition-colors hover:bg-accent/15 disabled:opacity-30"
                       >
                         <Play size={13} fill="currentColor" />
@@ -1553,7 +1556,7 @@ export function DirectorPanel({
                     </option>
                     {availableCharacters.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.name}
+                        {getCharacterDisplayName(item)}
                       </option>
                     ))}
                   </select>
@@ -1715,6 +1718,7 @@ export function DirectorPanel({
                       {memoryCharacters.map((member) => {
                         const memory = memoryFor(member.id);
                         const expanded = expandedMemory[member.id] ?? member.id === session.characterId;
+                        const name = getCharacterDisplayName(member);
 
                         return (
                           <div key={member.id} className="rounded-2xl border border-white/[0.07] bg-[#0f131d]/80">
@@ -1729,9 +1733,9 @@ export function DirectorPanel({
                               className="flex w-full items-center gap-2 p-2.5 text-left"
                               aria-expanded={expanded}
                             >
-                              <Avatar src={member.avatarUrl} name={member.name} size={26} />
+                              <Avatar src={member.avatarUrl} name={name} size={26} />
                               <span className="min-w-0 flex-1 truncate text-xs font-semibold text-content">
-                                {member.name}
+                                {name}
                                 {member.id === session.characterId ? " · лидер" : ""}
                               </span>
                               <span className="text-[10px] text-content-muted">
@@ -1755,7 +1759,7 @@ export function DirectorPanel({
                                         next[index] = event.target.value;
                                         void updateMemory(member.id, { privateNotes: next });
                                       }}
-                                      aria-label={`Личная заметка ${index + 1} персонажа ${member.name}`}
+                                      aria-label={`Личная заметка ${index + 1} персонажа ${name}`}
                                       className="input-field input-field--compact min-w-0 flex-1 text-[11px]"
                                     />
                                     )}
@@ -1766,7 +1770,7 @@ export function DirectorPanel({
                                           privateNotes: memory.privateNotes.filter((_, itemIndex) => itemIndex !== index),
                                         })
                                       }
-                                      aria-label={`Удалить заметку персонажа ${member.name}`}
+                                      aria-label={`Удалить заметку персонажа ${name}`}
                                       className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-content-muted hover:bg-danger/10 hover:text-danger"
                                     >
                                       <X size={13} />
@@ -1792,7 +1796,7 @@ export function DirectorPanel({
                                         }
                                       }}
                                       placeholder="Добавить мысль вручную…"
-                                      aria-label={`Добавить мысль для ${member.name}`}
+                                    aria-label={`Добавить мысль для ${name}`}
                                       className="input-field input-field--compact min-w-0 flex-1 text-[11px]"
                                     />
                                     <button
@@ -1851,7 +1855,7 @@ export function DirectorPanel({
                                       })
                                     }
                                     placeholder="Нет активного намерения"
-                                    aria-label={`Намерение персонажа ${member.name}`}
+                                    aria-label={`Намерение персонажа ${name}`}
                                     rows={2}
                                     className="input-field mt-1.5 min-h-0 resize-y text-[11px]"
                                   />
@@ -1868,7 +1872,7 @@ export function DirectorPanel({
                                           })
                                         }
                                         className="input-field input-field--compact text-[11px]"
-                                        aria-label={`Срок намерения ${member.name}`}
+                                    aria-label={`Срок намерения ${name}`}
                                       >
                                         <option value="location">до смены места</option>
                                         <option value="time">до скачка времени</option>

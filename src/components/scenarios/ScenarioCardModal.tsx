@@ -1,13 +1,15 @@
 import { useState } from "react";
-import { Download, ImagePlus, Play, Trash2 } from "lucide-react";
+import { Download, ImagePlus, Pencil, Play, Trash2 } from "lucide-react";
 import { buildBlindScenarioPreview } from "../../services/storyImportV2";
 import type { ScenarioTemplate } from "../../types";
+import { MAX_CHARACTER_DISPLAY_NAME_LENGTH } from "../../utils/characterName";
 import { downloadBlob, safeFileName } from "../../utils/download";
 import { AVATAR_OPTIONS, prepareImageFile } from "../../utils/image";
-import { copyScenarioCharacter, deleteScenario, startScenario, updateScenarioAvatar } from "../../utils/scenarioActions";
+import { copyScenarioCharacter, deleteScenario, startScenario, updateScenarioAvatar, updateScenarioDisplayName } from "../../utils/scenarioActions";
 import { Avatar } from "../common/Avatar";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { Modal } from "../common/Modal";
+import { PromptDialog } from "../common/PromptDialog";
 
 type Preview = ReturnType<typeof buildBlindScenarioPreview>;
 
@@ -35,43 +37,73 @@ export function ScenarioCast({
   cast,
   disabled,
   onAvatarFile,
+  onDisplayNameChange,
   onCopy,
 }: {
   cast: Preview["cast"];
   disabled: boolean;
   onAvatarFile: (index: number, file: File) => void;
+  onDisplayNameChange: (index: number, value: string) => void | Promise<void>;
   onCopy?: (index: number) => void;
 }) {
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const editingMember = editingIndex === null ? undefined : cast[editingIndex];
+
   return (
-    <ul className="divide-y divide-white/[0.08] rounded-2xl border border-white/[0.08] bg-surface-2/50">
-      {cast.map(({ name, avatarUrl }, index) => (
-        <li key={index} className="flex flex-wrap items-center gap-2.5 px-3 py-2.5">
-          <Avatar src={avatarUrl} name={name} size={38} />
-          <span className="min-w-0 flex-1 break-words text-sm font-medium text-content">{name}</span>
-          <label className="btn btn--ghost relative focus-within:ring-2 focus-within:ring-accent has-disabled:opacity-40">
-            <ImagePlus size={16} aria-hidden="true" />
-            <span className="hidden sm:inline">Аватар</span>
-            <input
-              type="file"
-              accept="image/*"
-              aria-label={`Загрузить аватар · ${name}`}
+    <>
+      <ul className="divide-y divide-white/[0.08] rounded-2xl border border-white/[0.08] bg-surface-2/50">
+        {cast.map(({ name, avatarUrl }, index) => (
+          <li key={index} className="flex flex-wrap items-center gap-2.5 px-3 py-2.5">
+            <Avatar src={avatarUrl} name={name} size={38} />
+            <span className="min-w-0 flex-1 break-words text-sm font-medium text-content">{name}</span>
+            <button
+              type="button"
+              className="btn btn--ghost min-h-11 min-w-11"
+              aria-label={`Изменить отображаемое имя · ${name}`}
+              title="Изменить отображаемое имя"
               disabled={disabled}
-              className="absolute inset-0 w-full cursor-pointer opacity-0 disabled:cursor-default"
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (file) onAvatarFile(index, file);
-              }}
-            />
-          </label>
-          {onCopy && (
-            <button type="button" className="btn btn--secondary text-xs" disabled={disabled} onClick={() => onCopy(index)}>
-              Скопировать в каталог
+              onClick={() => setEditingIndex(index)}
+            >
+              <Pencil size={16} aria-hidden="true" />
             </button>
-          )}
-        </li>
-      ))}
-    </ul>
+            <label className="btn btn--ghost relative focus-within:ring-2 focus-within:ring-accent has-disabled:opacity-40">
+              <ImagePlus size={16} aria-hidden="true" />
+              <span className="hidden sm:inline">Аватар</span>
+              <input
+                type="file"
+                accept="image/*"
+                aria-label={`Загрузить аватар · ${name}`}
+                disabled={disabled}
+                className="absolute inset-0 w-full cursor-pointer opacity-0 disabled:cursor-default"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) onAvatarFile(index, file);
+                }}
+              />
+            </label>
+            {onCopy && (
+              <button type="button" className="btn btn--secondary text-xs" disabled={disabled} onClick={() => onCopy(index)}>
+                Скопировать в каталог
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <PromptDialog
+        open={editingMember !== undefined}
+        title="Отображаемое имя"
+        label="Имя в интерфейсе"
+        description="Оставьте поле пустым, чтобы вернуть исходное имя."
+        initialValue={editingMember?.displayName}
+        placeholder={editingMember?.name}
+        maxLength={MAX_CHARACTER_DISPLAY_NAME_LENGTH}
+        onClose={() => setEditingIndex(null)}
+        onConfirm={(value) => {
+          if (editingIndex !== null) return onDisplayNameChange(editingIndex, value);
+        }}
+      />
+    </>
   );
 }
 
@@ -120,6 +152,9 @@ export function ScenarioCardModal({
           {preview.safeSummary && <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-content-secondary">{preview.safeSummary}</p>}
           <ScenarioCoverage counts={preview.counts} />
           <ScenarioCast cast={preview.cast} disabled={busy}
+            onDisplayNameChange={(index, value) => handleAction(() =>
+              updateScenarioDisplayName(scenario.id, scenario.cast[index].key, value)
+            )}
             onAvatarFile={(index, file) => void handleAction(async () => {
               const avatar = await prepareImageFile(file, AVATAR_OPTIONS);
               await updateScenarioAvatar(scenario.id, scenario.cast[index].key, avatar);

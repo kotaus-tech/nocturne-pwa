@@ -33,12 +33,14 @@ import { PromptDialog } from "../common/PromptDialog";
 import { StoryExportDialog } from "./StoryExportDialog";
 import { cn } from "../../utils/cn";
 import { formatChatListTime } from "../../utils/date";
+import { getCharacterDisplayName } from "../../utils/characterName";
 
 interface Props {
   session: ChatSession;
   character?: Character;
   /** Групповая сцена: второй участник для двойного аватара. */
   secondCharacter?: Character;
+  charactersById?: ReadonlyMap<string, Character>;
   /** Ветка открыта рядом (десктоп, три колонки) — строка подсвечена. */
   active?: boolean;
   onOpen: () => void;
@@ -49,6 +51,7 @@ export function SessionRow({
   session,
   character,
   secondCharacter,
+  charactersById,
   active = false,
   onOpen,
   reorderHandle,
@@ -79,20 +82,22 @@ export function SessionRow({
     ? stripMeta(lastMessage.swipes[lastMessage.currentSwipeIndex] ?? "")
     : "";
 
-  const characterName = character?.name ?? "Персонаж удалён";
+  const characterName = character ? getCharacterDisplayName(character) : "Персонаж удалён";
   const isPinned = !!session.isPinned;
   const isGroup = (session.characterIds?.length ?? 0) > 0;
   // Группа узнаётся по названию сцены, личная ветка — по имени собеседника.
   const rowTitle = isGroup ? session.title || characterName : characterName;
   const branchTitle =
-    !isGroup && session.title && session.title !== characterName ? session.title : "";
+    !isGroup && session.title && session.title !== characterName && session.title !== character?.name
+      ? session.title : "";
+  const lastSpeaker = lastMessage?.characterId ? charactersById?.get(lastMessage.characterId) : character;
   // Кто сказал последнее слово: «Вы: …» или «Имя: …» в группе.
   const previewAuthor = !lastMessage
     ? ""
     : lastMessage.sender === "user"
       ? "Вы: "
       : isGroup
-        ? `${lastMessage.characterName || characterName}: `
+        ? `${lastSpeaker?.displayName || lastMessage.characterName || characterName}: `
         : "";
 
   const closeMenu = (restoreFocus = false) => {
@@ -217,7 +222,7 @@ export function SessionRow({
               />
               <Avatar
                 src={secondCharacter.avatarUrl}
-                name={secondCharacter.name}
+                name={getCharacterDisplayName(secondCharacter)}
                 size={30}
                 className="absolute bottom-0 right-0 ring-2 ring-bg"
               />

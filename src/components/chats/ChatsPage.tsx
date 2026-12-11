@@ -67,7 +67,10 @@ export function ChatsPage({
       if (!needle) return true;
 
       const names = [session.characterId, ...(session.characterIds ?? [])]
-        .map((id) => charMap.get(id)?.name ?? "")
+        .flatMap((id) => {
+          const member = charMap.get(id);
+          return member ? [member.name, member.displayName ?? ""] : [];
+        })
         .join(" ");
       return `${session.title} ${names}`.toLowerCase().includes(needle);
     });
@@ -118,6 +121,7 @@ export function ChatsPage({
   const rowProps = (session: ChatSession) => ({
     session,
     character: charMap.get(session.characterId),
+    charactersById: charMap,
     secondCharacter: session.characterIds?.[0]
       ? charMap.get(session.characterIds[0])
       : undefined,

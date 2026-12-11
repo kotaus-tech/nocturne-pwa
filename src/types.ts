@@ -57,6 +57,8 @@ export interface LorebookEntry {
 export interface Character {
   id: string;
   name: string;
+  /** Короткое имя для интерфейса. В промптах используется name. */
+  displayName?: string;
   /** Персона игрока по умолчанию для диалогов с этим персонажем. */
   defaultPersonaId?: string;
   avatarUrl: string;
@@ -101,6 +103,8 @@ export interface Character {
   isScenarioScoped?: boolean;
   /** Ссылка на ScenarioTemplate.id, если персонаж создан из сценария. */
   scenarioId?: string;
+  /** Ключ участника в составе исходного сценария. */
+  scenarioMemberKey?: string;
 }
 
 export interface SecretEntry {

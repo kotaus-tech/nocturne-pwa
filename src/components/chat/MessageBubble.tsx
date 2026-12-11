@@ -21,6 +21,7 @@ import { renderRoleplayText } from "../../utils/textRenderer";
 import { splitSecretSpans, hasSecretSpans } from "../../services/secretChannel";
 import { parseFateTag } from "../../services/dice";
 import { formatMessageTime } from "../../utils/date";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import type { Character, Message, UserProfile } from "../../types";
 import { cn } from "../../utils/cn";
 import { copyTextToClipboard } from "../../utils/clipboard";
@@ -110,7 +111,7 @@ export function MessageBubble({
   const writtenForPlayer = message.authoredBy === "narrator";
 
   const timeString = formatMessageTime(message.timestamp);
-  const senderName = isUser ? userProfile.name : character.name;
+  const senderName = isUser ? userProfile.name : getCharacterDisplayName(character);
   const isRemote = !isUser && Boolean(message.remoteKind);
   const remoteLabel =
     message.remoteKind === "sms"
@@ -233,7 +234,7 @@ export function MessageBubble({
         (showAvatar ? (
           <Avatar
             src={character.avatarUrl}
-            name={character.name}
+            name={senderName}
             size={30}
             onPreview={onPreviewAvatar && (() => onPreviewAvatar(character))}
             // Под пузырём может быть панель (40 px + отступ): аватар держим у

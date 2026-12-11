@@ -32,6 +32,7 @@ import {
   type EncryptedSecrets,
 } from "./utils/backupCrypto";
 import { newId } from "./utils/id";
+import { normalizeCharacterDisplayName } from "./utils/characterName";
 import { sanitizeStoredBlueprint } from "./services/v2/schema";
 import { chronicleThroughMessages, getManualSynopsis, getSynopsisText, joinChronicleEntries } from "./services/sceneChronicle";
 import {
@@ -528,12 +529,16 @@ function sanitizeCharacterDraft(raw: Partial<Character>): Omit<Character, "id" |
   const blueprintV2 = sanitizeStoredBlueprint(
     (raw as { blueprintV2?: unknown })?.blueprintV2
   );
+  const displayName = normalizeCharacterDisplayName(raw?.displayName);
+  const scenarioMemberKey = optionalString(raw?.scenarioMemberKey)?.trim();
 
   return {
     name: typeof raw?.name === "string" && raw.name.trim() ? raw.name : "Безымянный",
+    ...(displayName ? { displayName } : {}),
     publicSummary: optionalString(raw?.publicSummary),
     isScenarioScoped: optionalBoolean(raw?.isScenarioScoped),
     scenarioId: optionalString(raw?.scenarioId)?.trim() || undefined,
+    ...(scenarioMemberKey ? { scenarioMemberKey } : {}),
     defaultPersonaId:
       typeof raw?.defaultPersonaId === "string" ? raw.defaultPersonaId : undefined,
     avatarUrl: typeof raw?.avatarUrl === "string" ? raw.avatarUrl : "",

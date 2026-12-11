@@ -28,6 +28,7 @@ import { insertSecretMarker } from "../../services/secretChannel";
 import { Avatar } from "../common/Avatar";
 import { Modal } from "../common/Modal";
 import { cn } from "../../utils/cn";
+import { getCharacterDisplayName } from "../../utils/characterName";
 import {
   findAddressQuery,
   insertAddressMention,
@@ -45,6 +46,7 @@ const COMPOSER_TEXT_LAYOUT =
 interface Participant {
   id: string;
   name: string;
+  displayName?: string;
   avatarUrl?: string;
   remote?: boolean;
 }
@@ -115,8 +117,10 @@ export function InputBar({
   const inlineMention = mention?.participantId === targetId ? mention : null;
   const mentionsEnabled = groupScene && !sending && !narrateMode && Boolean(onSelectTarget);
   const matchingParticipants = mentionsEnabled && mentionQuery
-    ? (participants ?? []).filter(({ name }) =>
-        name.toLocaleLowerCase("ru-RU").includes(mentionQuery.query.toLocaleLowerCase("ru-RU"))
+    ? (participants ?? []).filter(({ name, displayName }) =>
+        [name, displayName].some((value) =>
+          value?.toLocaleLowerCase("ru-RU").includes(mentionQuery.query.toLocaleLowerCase("ru-RU"))
+        )
       )
     : [];
   const mentionMenuOpen = matchingParticipants.length > 0;
@@ -306,6 +310,7 @@ export function InputBar({
   const showTargets = Boolean(participants && participants.length > 1 && onSelectTarget);
   const target = participants?.find((item) => item.id === targetId) ?? null;
   const targetChip = inlineMention ? null : target;
+  const targetName = targetChip ? getCharacterDisplayName(targetChip) : "";
   const hasChips = Boolean(narrateMode || ooc || fateRoll || targetChip);
 
   const placeholder = narrateMode
@@ -373,14 +378,14 @@ export function InputBar({
             <button
               type="button"
               onClick={() => selectMenuTarget(null)}
-              aria-label={`Сбросить адресата: ${targetChip.name}`}
+              aria-label={`Сбросить адресата: ${targetName}`}
               className="chip pl-1"
             >
-              <Avatar src={targetChip.avatarUrl} name={targetChip.name} size={22} />
+              <Avatar src={targetChip.avatarUrl} name={targetName} size={22} />
               <span className="max-w-[10rem] truncate">
                 {targetChip.remote
-                  ? `Ответ ${targetChip.name} · вне сцены`
-                  : `Отвечает: ${targetChip.name}`}
+                  ? `Ответ ${targetName} · вне сцены`
+                  : `Отвечает: ${targetName}`}
               </span>
               <X size={14} strokeWidth={2.4} aria-hidden="true" />
             </button>
@@ -428,8 +433,8 @@ export function InputBar({
                     index === activeOption ? "bg-accent-soft text-accent-soft-text" : "hover:bg-glass-strong"
                   )}
                 >
-                  <span aria-hidden="true"><Avatar src={participant.avatarUrl} name={participant.name} size={26} /></span>
-                  <span className="min-w-0 truncate">{participant.name}</span>
+                  <span aria-hidden="true"><Avatar src={participant.avatarUrl} name={getCharacterDisplayName(participant)} size={26} /></span>
+                  <span className="min-w-0 truncate">{getCharacterDisplayName(participant)}</span>
                   {participant.remote && <span className="ml-auto shrink-0 text-xs text-content-muted">вне сцены</span>}
                 </li>
               ))}
@@ -598,7 +603,7 @@ export function InputBar({
                     )}
                   >
                     <span className="relative flex">
-                      <Avatar src={participant.avatarUrl} name={participant.name} size={26} />
+                      <Avatar src={participant.avatarUrl} name={getCharacterDisplayName(participant)} size={26} />
                       {participant.remote && (
                         <span
                           aria-hidden="true"
@@ -607,7 +612,7 @@ export function InputBar({
                       )}
                     </span>
                     <span className="max-w-[9rem] truncate">
-                      {participant.name}
+                      {getCharacterDisplayName(participant)}
                       {participant.remote ? " · вне сцены" : ""}
                     </span>
                   </button>

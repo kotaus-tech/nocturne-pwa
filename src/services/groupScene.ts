@@ -502,6 +502,7 @@ export function resolveSpeaker(
         ...mainCharacter,
         id: message.characterId,
         name: message.characterName,
+        displayName: undefined,
         avatarUrl: "",
       };
     }

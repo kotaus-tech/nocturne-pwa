@@ -491,6 +491,8 @@ export interface ChronicleEntry {
 export interface ChatSession {
   id: string;
   scenarioId?: string;
+  /** Прохождение доступно из карточки сценария. Старые чаты видны по умолчанию. */
+  hiddenFromChatList?: boolean;
   scenarioBible?: ScenarioBible;
   factState?: Record<string, KnowledgeFactRuntimeState>;
   firedClueIds?: string[];

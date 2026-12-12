@@ -167,7 +167,7 @@ export function InputBar({
 
   const selectMention = (participant: Participant) => {
     if (!mentionQuery || !onSelectTarget) return;
-    const inserted = insertAddressMention(text, mentionQuery, participant.name);
+    const inserted = insertAddressMention(text, mentionQuery, getCharacterDisplayName(participant));
     pendingCaretRef.current = inserted.caret;
     setText(inserted.value);
     setMention({ participantId: participant.id, start: mentionQuery.start, label: inserted.label });

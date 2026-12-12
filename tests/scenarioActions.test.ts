@@ -1,17 +1,20 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { db } from "../src/db";
+import { db, getChatListSessions } from "../src/db";
 import { buildPromptParts } from "../src/services/promptBuilder";
 import { DEFAULT_STATS, type Character, type ScenarioTemplate } from "../src/types";
 import {
   copyScenarioCharacter,
   deleteScenario,
   isCatalogCharacter,
+  listScenarioPlaythroughs,
   saveAndStartScenario,
+  showScenarioPlaythroughInChats,
   startScenario,
   updateScenarioAvatar,
   updateScenarioDisplayName,
 } from "../src/utils/scenarioActions";
+import { cloneSession } from "../src/utils/sessionActions";
 
 const character: Omit<Character, "id" | "createdAt"> = {
   name: "Рин", avatarUrl: "", tagline: "Смотрительница", systemPrompt: "Говори кратко.",
@@ -159,5 +162,58 @@ describe("Отображаемое имя персонажа сценария", 
     expect((await db.characters.get(next.characterId))?.displayName).toBeUndefined();
     expect(await db.characters.get(secondId)).toMatchObject({ displayName: "Мира", scenarioMemberKey: "mira" });
     expect(await db.characters.get(next.characterIds![0])).toMatchObject({ displayName: "Мира", scenarioMemberKey: "mira" });
+  });
+});
+
+describe("Список прохождений сценария", () => {
+  it("находит давние и скрытые ветки, копии и старую ветку по её лидеру", async () => {
+    const source = template();
+    const hidden = await saveAndStartScenario(source, true, { showInChatList: false });
+    await db.sessions.update(hidden.id, { createdAt: 1, updatedAt: 1, title: "Начало истории" });
+    const legacy = await startScenario(source.id);
+    await db.sessions.update(legacy.id, { scenarioId: undefined, title: "Старая ветка", updatedAt: 2 });
+    const current = await startScenario(source.id);
+    await db.sessions.update(current.id, { updatedAt: 3 });
+    const copy = await cloneSession(current);
+    const other = await saveAndStartScenario({ ...source, id: "another" }, true);
+    const ordinaryCharacter = await copyScenarioCharacter(source.id, "rin");
+    const ordinary = { ...other, id: "ordinary", scenarioId: undefined, characterId: ordinaryCharacter.id };
+    await db.sessions.add(ordinary);
+
+    expect((await listScenarioPlaythroughs(source.id)).map(({ id }) => id))
+      .toEqual([copy.id, current.id, legacy.id, hidden.id]);
+    expect((await listScenarioPlaythroughs("another")).map(({ id }) => id)).toEqual([other.id]);
+    const listedIds = (await getChatListSessions()).map(({ id }) => id);
+    expect(listedIds).not.toContain(hidden.id);
+    expect(listedIds).toEqual(expect.arrayContaining([legacy.id, current.id, copy.id, other.id, ordinary.id]));
+  });
+
+  it("добавляет существующее прохождение в «Чаты» с тем же ID, историей и памятью", async () => {
+    const session = await saveAndStartScenario(template(), false, { showInChatList: false });
+    await db.sessions.update(session.id, { summary: "Авторский синопсис" });
+    const before = (await db.sessions.get(session.id))!;
+    const messages = await db.messages.where("sessionId").equals(session.id).toArray();
+    expect(await getChatListSessions()).toEqual([]);
+
+    await showScenarioPlaythroughInChats(session.id);
+    await showScenarioPlaythroughInChats(session.id);
+
+    expect(await db.sessions.count()).toBe(1);
+    expect(await db.sessions.get(session.id)).toEqual({ ...before, hiddenFromChatList: undefined });
+    expect(await db.messages.where("sessionId").equals(session.id).toArray()).toStrictEqual(messages);
+    expect((await getChatListSessions()).map(({ id }) => id)).toEqual([session.id]);
+  });
+
+  it("оставляет доступ к скрытой ветке при удалении или отсутствии шаблона", async () => {
+    const session = await saveAndStartScenario(template(), true, { showInChatList: false });
+    const opening = await db.messages.where("sessionId").equals(session.id).first();
+
+    await deleteScenario(session.scenarioId!);
+
+    expect((await db.sessions.get(session.id))?.hiddenFromChatList).toBeUndefined();
+    expect(await db.messages.where("sessionId").equals(session.id).first()).toEqual(opening);
+    // Такой снимок также может прийти из отдельного JSON-экспорта чата.
+    await db.sessions.update(session.id, { hiddenFromChatList: true });
+    expect((await getChatListSessions()).map(({ id }) => id)).toEqual([session.id]);
   });
 });

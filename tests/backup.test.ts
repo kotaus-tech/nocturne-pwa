@@ -276,6 +276,7 @@ describe("резервная копия", () => {
     const runtime: ChatSession = {
       ...session,
       scenarioId: scenario.id,
+      hiddenFromChatList: true,
       scenarioBible: {
         ...scenario.bible,
         knowledgeFacts: [{ ...scenario.bible.knowledgeFacts[0], holderIds: [character.id] }],

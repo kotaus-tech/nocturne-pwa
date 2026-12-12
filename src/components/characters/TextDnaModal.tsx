@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { Modal } from "../common/Modal";
+import { Switch } from "../common/Switch";
 import { getApiConfig } from "../../db";
 import { isLocalEndpoint } from "../../services/apiClient";
 import { buildBlindScenarioPreview, importStoryV2, type StoryImportProgress } from "../../services/storyImportV2";
@@ -305,6 +306,7 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
   const [fileNotice, setFileNotice] = useState<string | null>(null);
   const [quickMystery, setQuickMystery] = useState(false);
   const [deepMystery, setDeepMystery] = useState(true);
+  const [showInChatList, setShowInChatList] = useState(true);
   const mysteryMode = deep ? deepMystery : quickMystery;
   const [result, setResult] = useState<TextDnaResult | null>(null);
   const [scenarioResult, setScenarioResult] = useState<Awaited<ReturnType<typeof importStoryV2>> | null>(null);
@@ -321,6 +323,8 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
   const taskRef = useRef<TextDnaTask | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sourceId = useId();
+  const chatListLabel = useId();
+  const chatListDescription = useId();
   const scenarioPreview = useMemo(
     () => scenarioResult ? buildBlindScenarioPreview(scenarioResult.scenario) : null,
     [scenarioResult]
@@ -338,6 +342,7 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
       setFileNotice(null);
       setQuickMystery(false);
       setDeepMystery(true);
+      setShowInChatList(true);
       setResult(null);
       setScenarioResult(null);
       setProgress(null);
@@ -521,7 +526,7 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
     setError(null);
     try {
       if (scenarioResult) {
-        const session = await saveAndStartScenario(scenarioResult.scenario, mysteryMode);
+        const session = await saveAndStartScenario(scenarioResult.scenario, mysteryMode, { showInChatList });
         onOpenSession(session.id);
       } else if (result && onApply) {
         await onApply(result, false);
@@ -774,6 +779,19 @@ export function TextDnaModal({ open, onClose, onApply, onOpenSession }: Props) {
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-content-secondary">{scenarioPreview.safeSummary}</p>
           )}
           <ScenarioCoverage counts={scenarioPreview.counts} />
+          <div className="flex items-center gap-3 rounded-2xl border border-white/[0.08] bg-surface-2/50 px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <p id={chatListLabel} className="text-sm font-medium text-content">Добавить во вкладку «Чаты»</p>
+              <p id={chatListDescription} className="text-xs text-content-muted">Прохождение всегда можно открыть из карточки сценария.</p>
+            </div>
+            <Switch
+              checked={showInChatList}
+              onChange={setShowInChatList}
+              disabled={applying}
+              labelledBy={chatListLabel}
+              describedBy={chatListDescription}
+            />
+          </div>
           <ScenarioCast cast={scenarioPreview.cast} disabled={applying || avatarBusy}
             onDisplayNameChange={handleScenarioDisplayName}
             onAvatarFile={(index, file) => void handleScenarioAvatar(index, file)} />

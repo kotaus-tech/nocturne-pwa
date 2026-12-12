@@ -1,7 +1,7 @@
 import { useState, useMemo, type DragEvent } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { MessagesSquare, Search, Upload, X } from "lucide-react";
-import { db } from "../../db";
+import { db, getChatListSessions } from "../../db";
 import { SessionRow } from "./SessionRow";
 import { PinnedChatsList } from "./PinnedChatsList";
 import { ChatImportModal } from "./ChatImportModal";
@@ -35,10 +35,7 @@ export function ChatsPage({
   activeSessionId = null,
   variant = "page",
 }: ChatsPageProps) {
-  const sessions = useLiveQuery(
-    () => db.sessions.orderBy("updatedAt").reverse().toArray(),
-    []
-  );
+  const sessions = useLiveQuery(getChatListSessions, []);
   const characters = useLiveQuery(() => db.characters.toArray(), []);
 
   const [importModalOpen, setImportModalOpen] = useState(false);

@@ -1,17 +1,27 @@
 import { useState } from "react";
-import { Download, ImagePlus, Pencil, Play, Trash2 } from "lucide-react";
+import { useLiveQuery } from "dexie-react-hooks";
+import { ArrowRight, Download, ImagePlus, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { buildBlindScenarioPreview } from "../../services/storyImportV2";
 import type { ScenarioTemplate } from "../../types";
 import { MAX_CHARACTER_DISPLAY_NAME_LENGTH } from "../../utils/characterName";
 import { downloadBlob, safeFileName } from "../../utils/download";
 import { AVATAR_OPTIONS, prepareImageFile } from "../../utils/image";
-import { copyScenarioCharacter, deleteScenario, startScenario, updateScenarioAvatar, updateScenarioDisplayName } from "../../utils/scenarioActions";
+import {
+  copyScenarioCharacter,
+  deleteScenario,
+  listScenarioPlaythroughs,
+  showScenarioPlaythroughInChats,
+  startScenario,
+  updateScenarioAvatar,
+  updateScenarioDisplayName,
+} from "../../utils/scenarioActions";
 import { Avatar } from "../common/Avatar";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { Modal } from "../common/Modal";
 import { PromptDialog } from "../common/PromptDialog";
 
 type Preview = ReturnType<typeof buildBlindScenarioPreview>;
+const playthroughDate = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" });
 
 export function ScenarioCoverage({ counts }: { counts: Preview["counts"] }) {
   const rows = [
@@ -120,6 +130,7 @@ export function ScenarioCardModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const playthroughs = useLiveQuery(() => listScenarioPlaythroughs(scenario.id), [scenario.id]);
   const preview = buildBlindScenarioPreview(scenario);
   const handleAction = async (action: () => void | Promise<void>) => {
     if (busy) return;
@@ -150,6 +161,61 @@ export function ScenarioCardModal({
       }>
         <div className="space-y-5">
           {preview.safeSummary && <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-content-secondary">{preview.safeSummary}</p>}
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          {notice && <p role="status" className="text-sm text-success">{notice}</p>}
+          <section aria-label="Прохождения" className="space-y-2">
+            <h3 className="text-sm font-semibold text-content">
+              Прохождения{playthroughs ? ` · ${playthroughs.length}` : ""}
+            </h3>
+            {playthroughs === undefined ? (
+              <p role="status" className="text-sm text-content-muted">Загружаем прохождения…</p>
+            ) : playthroughs.length === 0 ? (
+              <p className="text-sm text-content-muted">У этого сценария пока нет прохождений.</p>
+            ) : (
+              <ul className="divide-y divide-white/[0.08] rounded-2xl border border-white/[0.08] bg-surface-2/50">
+                {playthroughs.map((session) => {
+                  const title = !session.title || session.title === scenario.title ? preview.title : session.title;
+                  const createdAt = new Date(session.createdAt);
+                  const date = Number.isFinite(createdAt.getTime()) ? playthroughDate.format(createdAt) : "";
+                  return (
+                    <li key={session.id} className="flex flex-wrap items-center gap-x-3 px-3 py-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        className="flex min-h-11 min-w-32 flex-1 items-center gap-2 rounded-xl py-1.5 text-left text-sm text-content hover:text-accent-soft-text disabled:opacity-50"
+                        onClick={() => {
+                          onClose();
+                          onOpenSession(session.id);
+                        }}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{title}</span>
+                          {date && <time dateTime={createdAt.toISOString()} className="block text-xs text-content-muted">{date}</time>}
+                        </span>
+                        <ArrowRight size={16} className="shrink-0" aria-hidden="true" />
+                      </button>
+                      {session.scenarioId === scenario.id && session.hiddenFromChatList === true ? (
+                        <button
+                          type="button"
+                          className="btn btn--secondary min-h-11 text-xs"
+                          disabled={busy}
+                          onClick={() => void handleAction(async () => {
+                            await showScenarioPlaythroughInChats(session.id);
+                            setNotice(`«${title}» теперь в списке чатов.`);
+                          })}
+                        >
+                          <Plus size={14} aria-hidden="true" />
+                          Добавить в «Чаты»
+                        </button>
+                      ) : (
+                        <span className="text-xs text-content-muted">В списке чатов</span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
           <ScenarioCoverage counts={preview.counts} />
           <ScenarioCast cast={preview.cast} disabled={busy}
             onDisplayNameChange={(index, value) => handleAction(() =>
@@ -164,8 +230,6 @@ export function ScenarioCardModal({
               setNotice("Карточка добавлена в каталог персонажей.");
             })}
           />
-          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-          {notice && <p role="status" className="text-sm text-success">{notice}</p>}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="btn btn--secondary" onClick={() => void handleAction(() => {
               downloadBlob(new Blob([JSON.stringify(scenario, null, 2)], { type: "application/json" }),
@@ -184,7 +248,7 @@ export function ScenarioCardModal({
       <ConfirmDialog
         open={confirmDelete}
         title="Удалить шаблон сценария?"
-        description="Сохранённые прохождения останутся в чатах."
+        description="Все сохранённые прохождения будут доступны во вкладке «Чаты»."
         tone="danger"
         confirmLabel="Удалить"
         onClose={() => setConfirmDelete(false)}

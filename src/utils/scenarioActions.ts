@@ -17,7 +17,7 @@ function requireScenario(scenario: ScenarioTemplate | undefined): ScenarioTempla
 }
 
 /** Вызывается внутри транзакции: все записи одного прохождения появляются вместе. */
-async function writePlaythrough(template: ScenarioTemplate): Promise<ChatSession> {
+async function writePlaythrough(template: ScenarioTemplate, showInChatList = true): Promise<ChatSession> {
   validateScenarioReferences(template);
   const scenario = structuredClone(template);
   const now = Date.now();
@@ -42,6 +42,7 @@ async function writePlaythrough(template: ScenarioTemplate): Promise<ChatSession
     id: sessionId,
     scenarioId: scenario.id,
     scenarioBible: scenario.bible,
+    ...(!showInChatList ? { hiddenFromChatList: true } : {}),
     characterId: leader.key,
     characterIds: others.map(({ key }) => key),
     isGroup,
@@ -83,7 +84,11 @@ async function writePlaythrough(template: ScenarioTemplate): Promise<ChatSession
   return graph.session;
 }
 
-export function saveAndStartScenario(template: ScenarioTemplate, mysteryMode: boolean): Promise<ChatSession> {
+export function saveAndStartScenario(
+  template: ScenarioTemplate,
+  mysteryMode: boolean,
+  { showInChatList = true }: { showInChatList?: boolean } = {}
+): Promise<ChatSession> {
   const scenario: ScenarioTemplate = {
     ...template,
     bible: {
@@ -97,7 +102,7 @@ export function saveAndStartScenario(template: ScenarioTemplate, mysteryMode: bo
   };
   return db.transaction("rw", [db.scenarios, db.characters, db.sessions, db.messages], async () => {
     await db.scenarios.add(scenario);
-    return writePlaythrough(scenario);
+    return writePlaythrough(scenario, showInChatList);
   });
 }
 
@@ -105,6 +110,30 @@ export function startScenario(scenarioId: string): Promise<ChatSession> {
   return db.transaction("rw", [db.scenarios, db.characters, db.sessions, db.messages], async () =>
     writePlaythrough(requireScenario(await db.scenarios.get(scenarioId)))
   );
+}
+
+export async function listScenarioPlaythroughs(scenarioId: string): Promise<ChatSession[]> {
+  return db.transaction("r", [db.sessions, db.characters], async () => {
+    const sessions = await db.sessions.toArray();
+    // Старую ветку без scenarioId можно связать по её сценарному лидеру.
+    const legacyLeaderIds = new Set(sessions
+      .filter((session) => !session.scenarioId)
+      .map((session) => session.characterId));
+    const leaders = await db.characters.bulkGet([...legacyLeaderIds]);
+    const scenarioLeaderIds = new Set(leaders.flatMap((leader) =>
+      leader?.isScenarioScoped && leader.scenarioId === scenarioId ? [leader.id] : []
+    ));
+    return sessions
+      .filter((session) => session.scenarioId === scenarioId ||
+        (!session.scenarioId && scenarioLeaderIds.has(session.characterId)))
+      .sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt) || b.createdAt - a.createdAt);
+  });
+}
+
+export async function showScenarioPlaythroughInChats(sessionId: string): Promise<void> {
+  if (!(await db.sessions.update(sessionId, { hiddenFromChatList: undefined }))) {
+    throw new Error("Прохождение уже удалено или недоступно.");
+  }
 }
 
 export function updateScenarioAvatar(scenarioId: string, key: string, avatarUrl: string): Promise<void> {
@@ -162,5 +191,10 @@ export function updateScenarioDisplayName(scenarioId: string, key: string, name:
 }
 
 export async function deleteScenario(scenarioId: string): Promise<void> {
-  await db.scenarios.delete(scenarioId);
+  await db.transaction("rw", [db.scenarios, db.sessions], async () => {
+    await db.sessions
+      .filter((session) => session.scenarioId === scenarioId && session.hiddenFromChatList === true)
+      .modify({ hiddenFromChatList: undefined });
+    await db.scenarios.delete(scenarioId);
+  });
 }

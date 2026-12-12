@@ -370,6 +370,20 @@ export async function updatePinnedSessionsOrder(orderedIds: string[]): Promise<v
   });
 }
 
+export function isSessionInChatList(session: ChatSession, scenarioIds: ReadonlySet<string>): boolean {
+  // Если шаблон удалён или отсутствует в импорте, у переписки остаётся вход через «Чаты».
+  return session.hiddenFromChatList !== true || !session.scenarioId || !scenarioIds.has(session.scenarioId);
+}
+
+export async function getChatListSessions(): Promise<ChatSession[]> {
+  const [sessions, scenarioIds] = await Promise.all([
+    db.sessions.orderBy("updatedAt").reverse().toArray(),
+    db.scenarios.toCollection().primaryKeys(),
+  ]);
+  const scenarioIdSet = new Set(scenarioIds);
+  return sessions.filter((session) => isSessionInChatList(session, scenarioIdSet));
+}
+
 // -------------------- Нормализаторы данных --------------------
 
 /**
@@ -937,6 +951,7 @@ export function sanitizeSession(raw: Partial<ChatSession>): ChatSession {
   return {
     id: typeof raw?.id === "string" && raw.id.trim() ? raw.id : newId(),
     scenarioId: optionalString(raw?.scenarioId)?.trim() || undefined,
+    ...(raw?.hiddenFromChatList === true ? { hiddenFromChatList: true } : {}),
     scenarioBible: sanitizeScenarioBible(raw?.scenarioBible),
     factState: sanitizeFactState(raw?.factState),
     firedClueIds: Array.isArray(raw?.firedClueIds) ? sanitizeCharacterIds(raw.firedClueIds) : undefined,

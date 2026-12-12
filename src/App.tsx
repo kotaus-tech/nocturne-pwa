@@ -34,7 +34,7 @@ import { ChatView } from "./components/chat/ChatView";
 import { PwaBanners } from "./components/common/PwaBanners";
 import { PersonaSwitcher } from "./components/common/PersonaSwitcher";
 import { GlobalSearchModal } from "./components/common/GlobalSearchModal";
-import { db, ensurePersonas } from "./db";
+import { db, ensurePersonas, isSessionInChatList } from "./db";
 import { ensureSeedData } from "./seed";
 import { initPwa } from "./services/pwa";
 import { requestPersistentStorage } from "./services/storage";
@@ -56,13 +56,18 @@ export default function App() {
   const [initError, setInitError] = useState<string | null>(null);
   // Статистика базы для бейджей сайдбара
   const charactersCount = useLiveQuery(() => db.characters.filter(isCatalogCharacter).count(), []);
-  const sessionsCount = useLiveQuery(() => db.sessions.count(), []);
   const favoritesCount = useLiveQuery(
     () => db.characters.filter((c) => isCatalogCharacter(c) && !!c.isFavorite).count(),
     []
   );
 
   const sessions = useLiveQuery(() => db.sessions.toArray(), []);
+  const scenarioIds = useLiveQuery(() => db.scenarios.toCollection().primaryKeys(), []);
+  const sessionsCount = useMemo(() => {
+    if (!sessions || !scenarioIds) return undefined;
+    const scenarioIdSet = new Set(scenarioIds);
+    return sessions.filter((session) => isSessionInChatList(session, scenarioIdSet)).length;
+  }, [sessions, scenarioIds]);
   const characters = useLiveQuery(() => db.characters.toArray(), []);
 
   const totalFactsCount = useMemo(() => {

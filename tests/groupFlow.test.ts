@@ -85,6 +85,41 @@ const userMessage: Message = {
 };
 
 describe("строгое присутствие и авторство группового хода", () => {
+  it.each([false, true])("передаёт реакцию с именем перед ответом игрока (strict=%s)", (strict) => {
+    const presentCharacterIds = [aya.id, mira.id];
+    const main: Message = {
+      ...userMessage, id: "main", sender: "assistant", characterId: aya.id,
+      characterName: aya.name, swipes: ["Всё готово."], presentCharacterIds, timestamp: 2,
+    };
+    const echo: Message = {
+      ...main, id: "echo", characterId: mira.id, characterName: mira.name,
+      swipes: ["Ключ под ковриком."], isLiveSceneEcho: true, timestamp: 3,
+    };
+    const reply = {
+      ...userMessage, id: "reply", swipes: ["Мира, откуда ты знаешь про ключ?"],
+      presentCharacterIds, timestamp: 4,
+    };
+    const messages = [main, echo, reply];
+    const label = buildAssistantLabeler(() => aya.name);
+    for (const speaker of [aya, mira]) {
+      const scene = projectSceneHistory(messages, speaker.id, strict);
+      expect(messagesToTurns(scene.history, label)).toEqual([
+        { role: "assistant", content: "Ая: Всё готово." },
+        { role: "assistant", content: "Мира: Ключ под ковриком." },
+        { role: "user", content: reply.swipes[0] },
+      ]);
+      expect(scene.visibleMessages).toContain(echo);
+    }
+
+    if (strict) {
+      const absent = projectSceneHistory([main, echo], yan.id, true);
+      expect(absent.visibleMessages).toEqual([]);
+      expect(messagesToTurns(absent.history, label)).toEqual([
+        { role: "user", content: ABSENT_HISTORY_MARKER },
+      ]);
+    }
+  });
+
   it("между уходом после #4 и возвратом на #9 отправляет один разделитель вместо сообщений #5–#8", () => {
     const messages = Array.from({ length: 9 }, (_, index): Message => {
       const number = index + 1;

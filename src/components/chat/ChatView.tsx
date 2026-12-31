@@ -1484,7 +1484,7 @@ export function ChatView({
             : { participants: { [speaker.id]: newStats } };
 
         // «Живая сцена»: хвостовые инлайн-реакции других героев отделяются
-        // в собственные сообщения-эхо (только отображение, без последствий
+        // в отдельные сообщения для истории сцены (без последствий
         // для шкал/связей/памяти «сказавшего»).
         const cleanedText = stripUnauthorizedOtherSpeakerTail(parsed.text ?? "", otherNames);
         let mainText = cleanedText || "...";

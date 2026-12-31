@@ -313,7 +313,7 @@ export function messageVisibleToCharacter(
   message: Message,
   characterId: string
 ): boolean {
-  if (message.sender === "system" || message.isLiveSceneEcho) return false;
+  if (message.sender === "system") return false;
 
   if (message.sender === "user") {
     const targetId = message.targetCharacterId ?? message.addressedTo;
@@ -357,8 +357,8 @@ export function projectSceneHistory(
   const visibleMessages: Message[] = [];
   let inGap = false;
   for (const message of messages) {
-    // Служебные записи и косметическое эхо не означают, что герой отходил.
-    if (message.sender === "system" || message.isLiveSceneEcho) continue;
+    // Короткие реакции слышны по тем же правилам присутствия, что и обычные реплики.
+    if (message.sender === "system") continue;
 
     if (messageVisibleToCharacter(message, characterId)) {
       history.push(message);
@@ -440,7 +440,8 @@ export function buildPersonalTranscriptSince(
 
   return messages
     .slice(start)
-    .filter((message) => messageVisibleToCharacter(message, characterId))
+    // Реакцию для истории сцены сгенерировал другой герой. Пропускаем её в личной памяти.
+    .filter((message) => !message.isLiveSceneEcho && messageVisibleToCharacter(message, characterId))
     .slice(-maxMessages)
     .map(
       (message) =>

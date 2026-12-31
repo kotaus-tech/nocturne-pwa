@@ -451,6 +451,11 @@ describe("границы личного контекста и rewind safety", ()
         characterId: "c-2",
         presentCharacterIds: ["c-1"],
       }),
+      makeMessage("m-5", "assistant", "Короткая реакция Рин", {
+        characterId: "c-2",
+        presentCharacterIds: ["c-1", "c-2"],
+        isLiveSceneEcho: true,
+      }),
     ];
 
     const transcript = buildPersonalTranscriptSince(
@@ -464,6 +469,7 @@ describe("границы личного контекста и rewind safety", ()
     expect(transcript).not.toContain("Ая говорит без Рин");
     expect(transcript).toContain("Рин, ответь мне");
     expect(transcript).toContain("Рин отвечает");
+    expect(transcript).not.toContain("Короткая реакция Рин");
   });
 
   it("после перемотки заменяет устаревший указатель безопасным fallback", () => {

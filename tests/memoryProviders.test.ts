@@ -408,7 +408,7 @@ describe("ручная актуализация (панель режиссёра
 });
 
 describe("RU OpenRouter и память", () => {
-  it("фоновый вызов идёт через same-origin прокси и стримится, как чат", async () => {
+  it("фоновый вызов идёт напрямую и стримится, как чат", async () => {
     const ruConfig: ApiConfig = {
       ...baseConfig,
       baseUrl: "https://api.ru-openrouter.ru/v1",
@@ -421,10 +421,7 @@ describe("RU OpenRouter и память", () => {
 
     expect(text).toBe('{"summary":"Хроника"}');
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toContain("/api/llm-proxy?target=");
-    expect(calls[0].url).toContain(
-      encodeURIComponent("https://api.ru-openrouter.ru/v1/chat/completions")
-    );
+    expect(calls[0].url).toBe("https://api.ru-openrouter.ru/v1/chat/completions");
     expect(calls[0].body.stream).toBe(true);
   });
 });

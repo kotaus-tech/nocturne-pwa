@@ -9,6 +9,8 @@ import type {
   SceneRelation,
 } from "../types";
 import { newId } from "../utils/id";
+import { isCharacterVisible, publicTextOf } from "./secretChannel";
+import { isPlayerOocMessage } from "./turnDirectives";
 
 // ─────────────────────────────────────────────────────────────
 // Симметричная личная память участников (константы и хелперы)
@@ -340,6 +342,33 @@ export function messageVisibleToCharacter(
   return message.presentCharacterIds
     ? message.presentCharacterIds.includes(characterId)
     : false;
+}
+
+/**
+ * Идём от текущего момента до последнего собственного хода героя. Чужие
+ * ответы и короткие реакции после возврата не расходуют его первый ход.
+ * Достаточно снимка присутствия: пропущенный текст в подсказку не попадает.
+ */
+export function needsSceneReturnHint(
+  history: readonly Message[],
+  speakerId: string,
+  participants: Character[],
+  present: Character[]
+): boolean {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const message = history[index];
+    if (message.isLiveSceneEcho || !isCharacterVisible(message)) continue;
+    if (isRemoteThreadMessage(message, participants, present)) continue;
+    if (message.sender === "assistant" && message.characterId === speakerId) return false;
+
+    // В старых чатах отсутствие снимка не доказывает, что герой уходил.
+    if (!message.presentCharacterIds || message.presentCharacterIds.includes(speakerId)) continue;
+    if (isPlayerOocMessage(message)) continue;
+
+    const text = message.swipes[message.currentSwipeIndex] ?? "";
+    if (publicTextOf(text).trim()) return true;
+  }
+  return false;
 }
 
 export const ABSENT_HISTORY_MARKER =

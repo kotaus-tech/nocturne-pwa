@@ -7,6 +7,7 @@ import type {
   SceneRelation,
   UserProfile,
 } from "../types";
+import { needsSceneReturnHint } from "./groupScene";
 import { activateLorebook } from "./lorebookEngine";
 import { META_PROTOCOL_INSTRUCTION } from "./metaParser";
 import { isNarrativeMetaHidden, NARRATIVE_POV_INSTRUCTION } from "./narrativePov";
@@ -574,6 +575,21 @@ export function buildPromptParts(
   // Тайный журнал: модель помнит тайные действия игрока, персонажи — нет.
   const journalBlock = journalPromptBlock(session.secretJournal ?? [], isLocal);
   if (journalBlock) dynamicParts.push(journalBlock);
+
+  // При перегенерации сам ответ и более поздние события ещё не произошли.
+  const history = group?.historyBeforeRegenerate ?? group?.chronicleHistory;
+  if (isGroupPrompt && history && session.activeCharacterIds?.includes(character.id) !== false) {
+    const present = [character, ...others];
+    const participants = [...present, ...absent.map((item) => item.character)];
+    if (needsSceneReturnHint(history, character.id, participants, present)) {
+      dynamicParts.push(
+        "### ВОЗВРАЩЕНИЕ В СЦЕНУ\n" +
+        "Ты уже в сцене. С момента твоего ухода обстановка могла измениться. " +
+        "Прежние действия могли завершиться. Реагируй на то, что сейчас видишь, слышишь или узнаёшь от других. " +
+        "Не выдумывай, сколько времени прошло и что случилось без тебя. Если твоё появление уже описано, не повторяй его."
+      );
+    }
+  }
 
   if (isOocTurn) dynamicParts.push(OOC_TURN_INSTRUCTION);
 

@@ -84,6 +84,68 @@ const userMessage: Message = {
   timestamp: 1,
 };
 
+describe("первый собственный ход после возвращения", () => {
+  const away: Message = {
+    ...userMessage, id: "away", sender: "assistant", characterId: mira.id,
+    presentCharacterIds: [mira.id], swipes: ["СКРЫТОЕ_СОБЫТИЕ"],
+  };
+  const back: Message = {
+    ...userMessage, id: "back", presentCharacterIds: [aya.id, mira.id],
+    targetCharacterId: aya.id,
+  };
+  const answer: Message = {
+    ...away, id: "answer", characterId: aya.id, presentCharacterIds: [aya.id, mira.id],
+    swipes: ["Я здесь."],
+  };
+  const hint = "Ты уже в сцене. С момента твоего ухода";
+  const prompt = (history: Message[], before?: Message[], strict = true) => buildPromptParts(
+    aya, { ...session, strictPresenceFilter: strict }, player, [], false,
+    { others: [mira], chronicleHistory: history, historyBeforeRegenerate: before }
+  );
+
+  it.each([true, false])("помнит пропуск за пределами окна, пока говорят другие (strict=%s)", (strict) => {
+    const history = [
+      away,
+      { ...back, id: "to-other", targetCharacterId: mira.id },
+      { ...away, id: "other", presentCharacterIds: [aya.id, mira.id], swipes: ["Свежая реплика"] },
+      { ...answer, id: "echo", isLiveSceneEcho: true },
+      back,
+    ];
+    const parts = prompt(history, undefined, strict);
+    expect(parts.turnContext).toContain(hint);
+    expect(parts.turnContext).not.toContain("СКРЫТОЕ_СОБЫТИЕ");
+    expect(parts.system).toBe(prompt([]).system);
+    expect(prompt([...history, answer]).turnContext).not.toContain(hint);
+  });
+
+  it("при перегенерации учитывает только события до переписываемого ответа", () => {
+    const history = [away, back, answer, away];
+    expect(prompt(history, [away, back]).turnContext).toContain(hint);
+    expect(prompt(history, [away, back, answer]).turnContext).not.toContain(hint);
+    expect(prompt(history).turnContext).toContain(hint);
+  });
+
+  it("прямой вызов сразу после возврата не требует нового сообщения игрока", () => {
+    expect(prompt([away]).turnContext).toContain(hint);
+  });
+
+  it("без пропущенного хода сцены подсказка не появляется", () => {
+    const history: Message[] = [
+      answer,
+      { ...away, sender: "system" },
+      { ...away, channel: "secret" },
+      { ...away, sender: "user", swipes: ["[[тайно: записка]]"] },
+      { ...away, remoteKind: "message" },
+      { ...away, characterId: aya.id, isRemoteReply: true },
+      { ...away, sender: "user", addressedTo: aya.id },
+      { ...away, sender: "user", swipes: ["[OOC: поправь стиль]"] },
+      { ...away, presentCharacterIds: undefined },
+      back,
+    ];
+    expect(prompt(history).turnContext).not.toContain(hint);
+  });
+});
+
 describe("строгое присутствие и авторство группового хода", () => {
   it.each([false, true])("передаёт реакцию с именем перед ответом игрока (strict=%s)", (strict) => {
     const presentCharacterIds = [aya.id, mira.id];
@@ -147,6 +209,7 @@ describe("строгое присутствие и авторство групп
     const turns = messagesToTurns(projection.history, buildAssistantLabeler(() => mira.name));
     turns.push({ role: "user", content: composeTurnTail(parts.turnContext) });
 
+    expect(turns.at(-1)?.content).toContain("С момента твоего ухода");
     expect(turns.filter((turn) => turn.content === ABSENT_HISTORY_MARKER))
       .toEqual([{ role: "user", content: ABSENT_HISTORY_MARKER }]);
     expect(turns.map((turn) => turn.content).join("\n")).not.toMatch(/НЕСЛЫШНО_|НЕСЛЫШНЫЙ_ЛОР|🎲/);

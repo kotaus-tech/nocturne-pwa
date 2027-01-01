@@ -128,7 +128,27 @@ describe("RU OpenRouter", () => {
     expect(normalizeRuOpenRouterUrl("")).toBe("");
   });
 
-  it("отвечает героем, когда прокси вернул нормальный ответ", async () => {
+  it.each(["https://api.ru-openrouter.ru/v1", "https://polza.ai/api/v1"])(
+    "чат обращается напрямую к %s и не требует работающего прокси",
+    async (baseUrl) => {
+      const endpoint = baseUrl + "/chat/completions";
+      responder = ({ url }) => url === endpoint
+        ? jsonResponse({ choices: [{ message: { content: "Привет!" } }] })
+        : htmlResponse();
+
+      const reply = await requestRoleplayReply(
+        { ...ruConfig, baseUrl },
+        "system",
+        [{ role: "user", content: "привет" }],
+        () => {}
+      );
+
+      expect(reply.text).toBe("Привет!");
+      expect(calls).toEqual([endpoint]);
+    }
+  );
+
+  it("при сетевом сбое повторяет запрос через прокси с тем же телом", async () => {
     responder = ({ url }) =>
       url.startsWith("/api/llm-proxy")
         ? jsonResponse({ choices: [{ message: { content: "Ответ через прокси." } }] })
@@ -143,10 +163,9 @@ describe("RU OpenRouter", () => {
       () => {}
     );
 
-    // RU OpenRouter сразу идёт через same-origin proxy, поэтому браузер не
-    // получает даже первой CORS-ошибки от прямого запроса.
-    expect(calls[0]).toContain("/api/llm-proxy?target=");
-    expect(calls).toHaveLength(1);
+    const endpoint = "https://api.ru-openrouter.ru/v1/chat/completions";
+    expect(calls).toEqual([endpoint, "/api/llm-proxy?target=" + encodeURIComponent(endpoint)]);
+    expect(requestBodies[1]).toEqual(requestBodies[0]);
     expect(reply.text).toContain("Ответ через прокси.");
   });
 
@@ -483,9 +502,20 @@ describe("проверка соединения", () => {
     expect(result.message).toBe("Связь есть, всё работает.");
     expect(result.model).toBe("openai/gpt-4o-mini");
     expect(typeof result.ms).toBe("number");
-    // Проверка идёт тем же безопасным same-origin proxy-путём, что и генерация.
-    expect(calls[0]).toContain("/api/llm-proxy?target=");
-    expect(calls).toHaveLength(1);
+    expect(calls).toEqual(["https://api.ru-openrouter.ru/v1/chat/completions"]);
+  });
+
+  it("не повторяет запрос через прокси, если API отклонил ключ", async () => {
+    responder = () => new Response(JSON.stringify({ error: { message: "Invalid API key" } }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+
+    const result = await testConnection(ruConfig);
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/API-ключ/);
+    expect(calls).toEqual(["https://api.ru-openrouter.ru/v1/chat/completions"]);
   });
 
   it("убирает служебную обвязку из ответа", async () => {

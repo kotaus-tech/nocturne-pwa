@@ -2,14 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { generateAiCharacter, generateAiGroup } from "../src/services/characterGenerator";
 import type { ApiConfig } from "../src/types";
 
-/**
- * AI-генератор персонажей и групп ходит в сеть своим запросом. Для RU
- * OpenRouter он, как и обычный чат, использует same-origin /api/llm-proxy,
- * чтобы браузер вообще не выполнял прямой CORS-запрос.
- *
- * Здесь проверяем общий proxy-путь и человеческие сообщения об ошибках.
- */
-
+/** Генератор персонажей и групп использует тот же резервный прокси, что и чат. */
 const ruConfig: ApiConfig = {
   mode: "openai",
   baseUrl: "https://api.ru-openrouter.ru/v1",
@@ -74,8 +67,9 @@ describe("генератор персонажа: путь через резер�
 
     const character = await generateAiCharacter(ruConfig, "any", ["Фэнтези"], "");
 
-    expect(calls[0]).toContain("/api/llm-proxy?target=");
-    expect(calls).toHaveLength(1);
+    expect(calls[0]).toBe("https://api.ru-openrouter.ru/v1/chat/completions");
+    expect(calls[1]).toContain("/api/llm-proxy?target=");
+    expect(calls).toHaveLength(2);
     expect(character.name).toBe("Мира");
     expect(character.firstMessage).toContain("Чего надо");
   });

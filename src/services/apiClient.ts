@@ -808,12 +808,7 @@ function parseSseResponse(text: string): any | null {
 /** Same-origin путь прокси: совпадает с Edge Function Netlify (netlify.toml). */
 export const LLM_PROXY_PATH = "/api/llm-proxy";
 
-/**
- * Проблема именно на резервном канале, а не на стороне провайдера: браузер
- * заблокировал прямой запрос (CORS), а прокси на этом домене нет или он не
- * смог дойти до API. Раньше такой случай показывался как «Эндпоинт API не
- * найден (404). Проверьте URL» — и уводил в сторону от настоящей причины.
- */
+/** Прямой запрос завершился сетевой ошибкой, резервный прокси тоже недоступен. */
 export class ProxyChannelError extends Error {
   constructor(message: string) {
     super(message);
@@ -852,7 +847,7 @@ function hostOf(url: string): string {
 
 function proxyUnavailableMessage(url: string): string {
   return (
-    `Браузер заблокировал прямой запрос к ${hostOf(url)} (CORS), а прокси ` +
+    `Не удалось подключиться к ${hostOf(url)} напрямую, а резервный прокси ` +
     `${LLM_PROXY_PATH} на этом домене не отвечает.\n` +
     "Откройте приложение на Netlify-домене (там работает edge-функция) или запустите " +
     "локально: npm run dev поднимает прокси вместе с сервером."
@@ -873,14 +868,6 @@ function proxyUpstreamFailedMessage(url: string, status: number, details?: strin
     `Резервный прокси не смог соединиться с ${hostOf(url)}: ${reason}. ` +
     "Проверьте соединение и адрес API в Настройках."
   );
-}
-
-function isRuOpenRouterUrl(url: string): boolean {
-  try {
-    return new URL(url).hostname === RU_OPENROUTER_HOST;
-  } catch {
-    return false;
-  }
 }
 
 async function fetchThroughProxy(url: string, options: RequestInit): Promise<Response> {
@@ -936,13 +923,6 @@ async function resilientFetch(
   options: RequestInit,
   allowProxy: boolean
 ): Promise<Response> {
-  // RU OpenRouter не получает прямой browser-запрос: это исключает CORS до
-  // начала запроса и делает Netlify/Vite proxy основным каналом, а не поздним
-  // recovery после уже показанной браузером ошибки.
-  if (allowProxy && isRuOpenRouterUrl(url)) {
-    return fetchThroughProxy(url, options);
-  }
-
   try {
     return await fetch(url, options);
   } catch (err) {
@@ -959,9 +939,8 @@ async function resilientFetch(
 
 /**
  * Сетевой запрос к провайдеру для тех, кто собирает запрос сам (генераторы
- * персонажа и группы). Для RU OpenRouter использует тот же same-origin proxy,
- * что и обычная генерация, а для остальных внешних провайдеров при CORS
- * повторяет запрос через `/api/llm-proxy`.
+ * персонажа и группы). При сетевой ошибке прямого запроса к внешнему
+ * провайдеру повторяет его через резервный прокси.
  */
 export async function fetchFromProvider(
   url: string,
